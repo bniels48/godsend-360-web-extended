@@ -3,7 +3,7 @@ import {
   backupAllSaves, convertIso, copyFtp, copySave, deleteFtp, deleteSave, discoverSaves, downloadBrowserArchive, downloadBrowserFile, downloadSave,
   discoverXboxContent, getFtpJobs, getServerPaths, getTitleUpdates, listFtp, listSaves, mkdirFtp, probeIso, refreshInstalledContent,
   queueContent, removeFtpJob, renameFtp, setTitleUpdateActive, syncAuroraArtwork, uploadBrowserFiles, uploadFtp, uploadIso,
-  deleteInstalledContent, discoverAuroraRoot, getAuroraCover, getDrives, loadAuroraLibrary, loadAuroraTitleUpdates, moveInstalledContent, moveXboxGame,
+  deleteInstalledContent, deleteXboxGame, discoverAuroraRoot, getAuroraCover, getDrives, loadAuroraLibrary, loadAuroraTitleUpdates, moveInstalledContent, moveXboxGame,
   type AuroraGame, type AuroraLibrary, type AuroraTitleUpdate,
   type ContentItem, type InstalledContentIndex, type ContentManifest, type FtpEntry, type FtpJob, type IsoInfo, type SaveEntry, type SaveProfile,
   type ServerConfig,
@@ -76,6 +76,7 @@ export function XboxLibrary({ xboxIp, onOpenContent, onOpenSaves }: { xboxIp: st
   const [notice, setNotice] = useState('')
   const [targetByGame, setTargetByGame] = useState<Record<number, string>>({})
   const [moving, setMoving] = useState<number | null>(null)
+  const [deleting, setDeleting] = useState<number | null>(null)
   const [artworkGame, setArtworkGame] = useState<AuroraGame | null>(null)
   const [syncingArtwork, setSyncingArtwork] = useState(false)
   const [expandedContentId, setExpandedContentId] = useState<number | null>(null)
@@ -145,6 +146,20 @@ export function XboxLibrary({ xboxIp, onOpenContent, onOpenSaves }: { xboxIp: st
     catch (cause) { setError(errorText(cause)) }
     finally { setMoving(null) }
   }
+  async function removeGame(game: AuroraGame) {
+    const sameFolder = (other: AuroraGame) => other.sourceDrive === game.sourceDrive && other.directory.toLowerCase() === game.directory.toLowerCase()
+    const discs = games.filter(sameFolder).length
+    if (!window.confirm(discs > 1 ? t('confirmDeleteGameDiscs', { name: game.name, count: discs }) : t('confirmDeleteGame', { name: game.name }))) return
+    setDeleting(game.contentId); setError(''); setNotice('')
+    try {
+      const result = await deleteXboxGame(xboxIp, game)
+      if (!result.ok) throw new Error(result.error || 'Delete failed')
+      setGames(current => current.filter(other => !sameFolder(other)))
+      if (expandedContentId === game.contentId) setExpandedContentId(null)
+      setNotice(t('gameDeleted', { name: game.name, count: result.deleted.length }))
+    } catch (cause) { setError(errorText(cause)) }
+    finally { setDeleting(null) }
+  }
   async function syncAllArtwork() {
     const unique = new Map(games.filter(game => /^[0-9A-F]{8}$/i.test(game.titleId)).map(game => [game.titleId.toUpperCase(), { title_id: game.titleId.toUpperCase(), name: game.name }]))
     if (!unique.size) return
@@ -167,7 +182,7 @@ export function XboxLibrary({ xboxIp, onOpenContent, onOpenSaves }: { xboxIp: st
         {busy && games.length === 0 && <div className="empty-table">{t('loadingLibrary')}</div>}
         {!busy && !error && filtered.length === 0 && <div className="empty-table">{games.length ? t('noSearchMatches') : t('noAuroraGames')}</div>}
         {filtered.map(game => <Fragment key={game.contentId}>
-          <article className="library-game"><div className="library-game-title"><LibraryCover xboxIp={xboxIp} root={root} game={game} /><div><strong>{game.name}{game.isFavorite ? ' ★' : ''}</strong><small>{[game.publisher, game.releaseDate, game.discsInSet > 1 ? `Disc ${game.discNum}/${game.discsInSet}` : ''].filter(Boolean).join(' · ')}</small></div></div><code>{game.titleId}</code><span>{game.sourceDrive || '—'}</span><div className="move-controls"><select aria-label={t('move')} value={targetByGame[game.contentId] || ''} disabled={!game.sourceDrive} onChange={event => setTargetByGame(current => ({ ...current, [game.contentId]: event.target.value }))}><option value="">{game.sourceDrive ? t('chooseDrive') : t('driveUnknown')}</option>{drives.filter(drive => drive.replace(/:$/, '') !== game.sourceDrive).map(drive => <option key={drive} value={drive}>{drive.replace(/:$/, '')}</option>)}</select><button className="button secondary" disabled={!targetByGame[game.contentId] || moving === game.contentId} onClick={() => void move(game)}>{moving === game.contentId ? '…' : t('move')}</button></div><div className="library-actions"><button className="button secondary" onClick={() => setArtworkGame(game)}>{t('artwork')}</button><button className="button secondary" aria-expanded={expandedContentId === game.contentId} onClick={() => setExpandedContentId(current => current === game.contentId ? null : game.contentId)}>{t('content')}</button><button className="button secondary" onClick={() => onOpenContent(game)}>{t('openFullPage')}</button><button className="button secondary" onClick={() => onOpenSaves(game)}>{t('saves')}</button></div></article>
+          <article className="library-game"><div className="library-game-title"><LibraryCover xboxIp={xboxIp} root={root} game={game} /><div><strong>{game.name}{game.isFavorite ? ' ★' : ''}</strong><small>{[game.publisher, game.releaseDate, game.discsInSet > 1 ? `Disc ${game.discNum}/${game.discsInSet}` : ''].filter(Boolean).join(' · ')}</small></div></div><code>{game.titleId}</code><span>{game.sourceDrive || '—'}</span><div className="move-controls"><select aria-label={t('move')} value={targetByGame[game.contentId] || ''} disabled={!game.sourceDrive} onChange={event => setTargetByGame(current => ({ ...current, [game.contentId]: event.target.value }))}><option value="">{game.sourceDrive ? t('chooseDrive') : t('driveUnknown')}</option>{drives.filter(drive => drive.replace(/:$/, '') !== game.sourceDrive).map(drive => <option key={drive} value={drive}>{drive.replace(/:$/, '')}</option>)}</select><button className="button secondary" disabled={!targetByGame[game.contentId] || moving === game.contentId} onClick={() => void move(game)}>{moving === game.contentId ? '…' : t('move')}</button></div><div className="library-actions"><button className="button secondary" onClick={() => setArtworkGame(game)}>{t('artwork')}</button><button className="button secondary" aria-expanded={expandedContentId === game.contentId} onClick={() => setExpandedContentId(current => current === game.contentId ? null : game.contentId)}>{t('content')}</button><button className="button secondary" onClick={() => onOpenContent(game)}>{t('openFullPage')}</button><button className="button secondary" onClick={() => onOpenSaves(game)}>{t('saves')}</button><button className="text-button destructive" disabled={!game.sourceDrive || deleting !== null || moving === game.contentId} title={game.sourceDrive ? undefined : t('driveUnknown')} onClick={() => void removeGame(game)}>{deleting === game.contentId ? t('deletingGame') : t('deleteGame')}</button></div></article>
           {expandedContentId === game.contentId && <ContentManager embedded xboxIp={xboxIp} drive={game.sourceDrive || drives[0] || 'Hdd1:'} initialTitleId={game.titleId} initialGameName={game.name} auroraRoot={root} />}
         </Fragment>)}
       </section>

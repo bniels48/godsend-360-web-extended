@@ -149,6 +149,9 @@ var mcpTools = []mcpTool{
 	{"ftp_move_game", "Queue moving an installed game to another drive.", "POST", "/ftp/move-game", false, []mcpParam{
 		pIP, req("game_name", "string", "game name"), req("src_drive", "string", "current drive"),
 		req("directory", "string", "game folder"), req("target_drive", "string", "destination drive")}},
+	{"xbox_game_delete", "Delete an installed game plus its DLC and title updates on every drive (saves are kept).", "POST", "/webui/xbox/game/delete", false, []mcpParam{
+		pIP, req("drive", "string", "drive the game is on, e.g. Hdd1"), req("directory", "string", "Aurora Directory of the game"),
+		req("title_id", "string", "8-digit hex title ID")}},
 	{"ftp_upload_scripts", "Queue uploading the Aurora scripts to the Xbox.", "POST", "/ftp/upload-scripts", false, []mcpParam{
 		pIP, req("scripts_dir", "string", "local scripts folder"), req("remote_path", "string", "remote Aurora scripts path"),
 		p("server_ip", "string", "backend IP for the script"), p("server_port", "string", "backend port for the script")}},

@@ -7,6 +7,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased]
+
+### Added
+- Delete button on each Xbox Library game. After a confirmation it removes the
+  game's folder on its drive plus that title's DLC (`00000002`) and title
+  updates (`000B0000`) on every drive. Saves are never touched. Multi-disc
+  games that share one folder are deleted together, and the dialog says so.
+  New route `/webui/xbox/game/delete` with MCP tool `xbox_game_delete`.
+- Tunnel status in the sidebar under Xbox: connected, down (no WireGuard
+  handshake in 5 minutes) or unavailable, with the active VPN region. Checked
+  every minute; hidden when the VPN helper is not installed.
+
+---
+
 ## [2.18.0] - 2026-12-22
 
 ### Added

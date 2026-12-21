@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
+import { getVPN, type VPNInfo,
   addToWishlist, artworkThumbnailUrl, browse, enqueueGame, getConfig, getDiscInfo, getDrives, getRomSystems, pingXbox, searchArtwork,
   ApiError, getUnifiedQueue, removeFtpJob, removeGameJob, retryUpload, setApiBaseUrl, type AuroraGame, type BrowseResult, type DiscInfo, type InstallType, type Job, type ServerConfig, type Source,
 } from './api'
@@ -236,6 +236,7 @@ export default function App() {
   const [serverSaving, setServerSaving] = useState(false)
   const [xboxIp, setXboxIp] = useState(() => localStorage.getItem('godsend.xboxIp') || '')
   const [ipInput, setIpInput] = useState(xboxIp)
+  const [tunnel, setTunnel] = useState<VPNInfo | null | 'error'>(null)
   const [xboxState, setXboxState] = useState<'idle' | 'checking' | 'connected' | 'error'>('idle')
   const [xboxError, setXboxError] = useState<unknown>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -386,6 +387,16 @@ export default function App() {
     }
   }
 
+  // The container reaches the internet only through the WireGuard tunnel, so a
+  // dead tunnel means nothing downloads. Poll it like the Xbox status.
+  useEffect(() => {
+    if (!config) return
+    let cancelled = false
+    const check = () => { getVPN().then(info => { if (!cancelled) setTunnel(info) }).catch(() => { if (!cancelled) setTunnel('error') }) }
+    check()
+    const timer = window.setInterval(check, 60000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [config])
   const effectiveServerAddress = serverUrl || window.location.origin
   const xboxStatus = xboxState === 'connected'
     ? { label: t('xboxConnected'), className: 'ready' }
@@ -394,6 +405,14 @@ export default function App() {
       : xboxIp
         ? { label: t('xboxUnavailable'), className: 'error' }
         : { label: t('xboxNotConfigured'), className: '' }
+  const tunnelStatus = tunnel === null
+    ? { label: t('tunnelChecking'), className: 'processing' }
+    : tunnel === 'error'
+      ? { label: t('tunnelUnknown'), className: 'error' }
+      : tunnel.status?.connected
+        ? { label: t('tunnelConnected'), className: 'ready' }
+        : { label: t('tunnelDown'), className: 'error' }
+  const tunnelDetail = tunnel && tunnel !== 'error' ? (tunnel.active_region_name || tunnel.status?.endpoint || '') : ''
 
   return <div className="app-shell">
     {mobileMenuOpen && <button className="mobile-nav-backdrop" aria-label={t('closeNavigation')} onClick={() => { setMobileMenuOpen(false); menuButton.current?.focus() }} />}
@@ -424,6 +443,11 @@ export default function App() {
           <div className="connection-line"><span className={`status-dot ${xboxStatus.className}`} />{xboxStatus.label}</div>
           {xboxIp && <small>{xboxIp}</small>}
         </div>
+        {!(tunnel && tunnel !== 'error' && !tunnel.installed) && <div className="rail-status">
+          <span className="rail-caption">{t('tunnel')}</span>
+          <div className="connection-line"><span className={`status-dot ${tunnelStatus.className}`} />{tunnelStatus.label}</div>
+          {tunnelDetail && <small>{tunnelDetail}</small>}
+        </div>}
       </div>
     </aside>
 

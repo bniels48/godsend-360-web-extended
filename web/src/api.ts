@@ -219,6 +219,12 @@ export async function moveXboxGame(ip: string, game: { name: string; sourceDrive
   await jsonRequest('/ftp/move-game', { ip, game_name: game.name, src_drive: game.sourceDrive, directory: game.directory, target_drive: targetDrive })
 }
 
+export type GameDeleteResult = { ok: boolean; deleted: string[]; missing?: string[]; error?: string }
+export async function deleteXboxGame(ip: string, game: { titleId: string; sourceDrive: string; directory: string }): Promise<GameDeleteResult> {
+  // Removes the game folder plus its DLC and title updates on every drive. Saves are left alone.
+  return jsonRequest<GameDeleteResult>('/webui/xbox/game/delete', { ip, drive: game.sourceDrive, directory: game.directory, title_id: game.titleId }, 'POST', 10 * 60 * 1000)
+}
+
 export type AuroraGame = {
   contentId: number; titleId: string; name: string; description: string; publisher: string; developer: string;
   releaseDate: string; directory: string; discNum: number; discsInSet: number; isFavorite: boolean;

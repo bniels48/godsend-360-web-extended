@@ -112,6 +112,7 @@ func (d *Deps) NewRouter() *stdhttp.ServeMux {
 	mux.HandleFunc("/webui/xbox/content", d.wrap(d.handleWebUIXboxContent))
 	mux.HandleFunc("/webui/xbox/content/refresh", d.wrap(d.handleWebUIXboxContentRefresh))
 	mux.HandleFunc("/webui/xbox/discover", d.wrap(d.handleWebUIXboxDiscover))
+	mux.HandleFunc("/webui/xbox/game/delete", d.wrap(d.handleWebUIXboxGameDelete))
 	mux.HandleFunc("/webui/retained", d.wrap(d.handleWebUIRetained))
 	mux.HandleFunc("/webui/retry-upload", d.wrap(d.handleWebUIRetryUpload))
 	mux.HandleFunc("/webui/ia/login", d.wrap(d.handleWebUIIALogin))
