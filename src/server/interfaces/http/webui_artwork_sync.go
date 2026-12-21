@@ -101,6 +101,7 @@ func (d *Deps) installWebUIHooks() {
 	d.applyStoredXboxTransport()
 	d.applyStoredIAAuth()
 	d.InstallXboxIndexHooks()
+	d.installGameDeleteHooks()
 	d.installCompletedCleanup()
 	app.AddWebUIFTPCompleteHook(func(gameName, titleID, xboxIP string) {
 		config := d.readArtworkConfig()

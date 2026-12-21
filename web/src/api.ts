@@ -312,7 +312,7 @@ export async function loadAuroraLibrary(ip: string, root: string, maxAgeSeconds 
   const contentDb = new SQL.Database(fromBase64(contentResult.data))
   const settingsDb = new SQL.Database(fromBase64(settingsResult.data))
   try {
-    const games = sqlQuery(contentDb, `SELECT Id, TitleId, MediaId, TitleName, Description, Publisher, Developer, ReleaseDate, Directory, ScanPathId, DiscNum, DiscsInSet FROM ContentItems ORDER BY TitleName`)
+    const games = sqlQuery(contentDb, `SELECT Id, TitleId, MediaId, TitleName, Description, Publisher, Developer, ReleaseDate, Directory, ScanPathId, DiscNum, DiscsInSet, DateAdded FROM ContentItems ORDER BY TitleName`)
     const scanRows = sqlQuery(settingsDb, `SELECT Id, Path FROM ScanPaths`)
     let hiddenIds = new Set<number>()
     let favoriteIds = new Set<number>()
@@ -374,7 +374,18 @@ export async function loadAuroraLibrary(ip: string, root: string, maxAgeSeconds 
         }
       }
     }
-    const rows = games.filter(row => !hiddenIds.has(Number(row.Id))).map(row => {
+    // Games deleted from GODsend stay in Aurora's database until Aurora's next
+    // scan. Hide them, unless Aurora added the row after the delete (a reinstall).
+    const tombstones = await jsonRequest<{ deleted?: Array<{ drive: string; directory: string; deleted_at: number }> }>(`/webui/xbox/game/deleted?ip=${encodeURIComponent(ip)}`, undefined, 'GET').then(r => r.deleted || []).catch(() => [])
+    const normalizeDir = (value: string) => value.replace(/\\/g, '/').split('/').map(part => part.trim()).filter(Boolean).join('/').toLowerCase()
+    const deletedRow = (row: Record<string, unknown>) => {
+      if (!tombstones.length) return false
+      const drive = (driveByScanId.get(Number(row.ScanPathId)) || '').toLowerCase()
+      const directory = normalizeDir(String(row.Directory || ''))
+      const added = Number(row.DateAdded) ? Number(row.DateAdded) / 1e7 - 11644473600 : 0
+      return tombstones.some(item => item.drive.toLowerCase() === drive && item.directory === directory && added <= item.deleted_at)
+    }
+    const rows = games.filter(row => !hiddenIds.has(Number(row.Id)) && !deletedRow(row)).map(row => {
       const id = Number(row.Id); const titleId = (Number(row.TitleId) >>> 0).toString(16).toUpperCase().padStart(8, '0')
       return {
         contentId: id, titleId, name: String(row.TitleName || titleId), description: String(row.Description || ''),

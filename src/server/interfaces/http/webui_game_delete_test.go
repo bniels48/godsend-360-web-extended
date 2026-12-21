@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"godsend/app"
 	"godsend/infrastructure/transfer"
 )
 
@@ -94,3 +95,16 @@ type fakeErr struct{}
 func (fakeErr) Error() string { return "550 no such directory" }
 
 var errFake = fakeErr{}
+
+func TestGameTombstonesClearOnTransfer(t *testing.T) {
+	d := &Deps{App: &app.App{ToolsDir: t.TempDir()}}
+	d.addGameTombstone(gameTombstone{IP: "10.0.0.20", Drive: "Hdd1", Directory: normalizeGameDirectory(`\Content\0000000000000000\454109F9\00007000`), TitleID: "454109F9", DeletedAt: 10})
+	d.addGameTombstone(gameTombstone{IP: "10.0.0.20", Drive: "Hdd1", Directory: "content/0000000000000000/55530888/00007000", TitleID: "55530888", DeletedAt: 11})
+	if got := d.readGameTombstones(); len(got) != 2 || got[0].Directory != "content/0000000000000000/454109f9/00007000" {
+		t.Fatalf("tombstones: %+v", got)
+	}
+	d.clearGameTombstones("10.0.0.20", "454109f9")
+	if got := d.readGameTombstones(); len(got) != 1 || got[0].TitleID != "55530888" {
+		t.Fatalf("after clear: %+v", got)
+	}
+}

@@ -15,6 +15,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   updates (`000B0000`) on every drive. Saves are never touched. Multi-disc
   games that share one folder are deleted together, and the dialog says so.
   New route `/webui/xbox/game/delete` with MCP tool `xbox_game_delete`.
+- Deleted games stay hidden in the Xbox Library until Aurora's next scan drops
+  them from its database (`/webui/xbox/game/deleted`, MCP `xbox_game_deleted`).
+  A new transfer for the title, or a row Aurora added after the delete, shows
+  again.
 - Tunnel status in the sidebar under Xbox: connected, down (no WireGuard
   handshake in 5 minutes) or unavailable, with the active VPN region. Checked
   every minute; hidden when the VPN helper is not installed.

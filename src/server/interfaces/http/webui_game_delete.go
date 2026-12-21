@@ -5,7 +5,13 @@ import (
 	"fmt"
 	"net"
 	stdhttp "net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"time"
+
+	"godsend/app"
 
 	"godsend/infrastructure/transfer"
 )
@@ -205,10 +211,117 @@ func (d *Deps) handleWebUIXboxGameDelete(w stdhttp.ResponseWriter, r *stdhttp.Re
 		return
 	}
 	result := d.deleteXboxGame(req)
+	if result.OK {
+		if name, ok := cleanDriveName(req.Drive); ok {
+			d.addGameTombstone(gameTombstone{IP: req.IP, Drive: name, Directory: normalizeGameDirectory(req.Directory), TitleID: req.TitleID, DeletedAt: time.Now().Unix()})
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if !result.OK {
 		w.WriteHeader(502)
 	}
 	d.App.Logf("XBOX GAME DELETE %s (%s): deleted=%v missing=%v err=%s", req.TitleID, req.Directory, result.Deleted, result.Missing, result.Error)
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// ── Keeping deleted games out of the library ─────────────────────────
+//
+// The library comes from Aurora's content.db, and Aurora only drops a game
+// from it on its next scan. Until then a deleted game would reappear on every
+// page load. Each successful delete leaves a tombstone; the page hides rows
+// that match one and were added to Aurora before the delete. A new transfer
+// for the title clears its tombstones, so a reinstall is never hidden.
+
+type gameTombstone struct {
+	IP        string `json:"ip"`
+	Drive     string `json:"drive"`     // e.g. "Hdd1"
+	Directory string `json:"directory"` // lower case, "/" separated, no leading slash
+	TitleID   string `json:"title_id"`
+	DeletedAt int64  `json:"deleted_at"` // unix seconds
+}
+
+var gameTombstoneLock sync.Mutex
+
+func (d *Deps) gameTombstonePath() string {
+	return filepath.Join(d.App.ToolsDir, "webui-deleted-games.json")
+}
+
+func normalizeGameDirectory(directory string) string {
+	parts := []string{}
+	for _, s := range strings.Split(strings.ReplaceAll(directory, "\\", "/"), "/") {
+		if s = strings.TrimSpace(s); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.ToLower(strings.Join(parts, "/"))
+}
+
+func (d *Deps) readGameTombstones() []gameTombstone {
+	var list []gameTombstone
+	if data, err := os.ReadFile(d.gameTombstonePath()); err == nil {
+		_ = json.Unmarshal(data, &list)
+	}
+	return list
+}
+
+func (d *Deps) writeGameTombstones(list []gameTombstone) {
+	if list == nil {
+		list = []gameTombstone{}
+	}
+	data, _ := json.MarshalIndent(list, "", "  ")
+	tmp := d.gameTombstonePath() + ".tmp"
+	if os.WriteFile(tmp, data, 0o644) == nil {
+		_ = os.Rename(tmp, d.gameTombstonePath())
+	}
+}
+
+func (d *Deps) addGameTombstone(t gameTombstone) {
+	gameTombstoneLock.Lock()
+	defer gameTombstoneLock.Unlock()
+	list := d.readGameTombstones()
+	kept := list[:0]
+	for _, e := range list {
+		if !(e.IP == t.IP && strings.EqualFold(e.Drive, t.Drive) && e.Directory == t.Directory) {
+			kept = append(kept, e)
+		}
+	}
+	d.writeGameTombstones(append(kept, t))
+}
+
+func (d *Deps) clearGameTombstones(ip, titleID string) {
+	gameTombstoneLock.Lock()
+	defer gameTombstoneLock.Unlock()
+	list := d.readGameTombstones()
+	kept := list[:0]
+	for _, e := range list {
+		if !(e.IP == ip && strings.EqualFold(e.TitleID, titleID)) {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) != len(list) {
+		d.writeGameTombstones(kept)
+	}
+}
+
+func (d *Deps) installGameDeleteHooks() {
+	app.AddWebUIFTPCompleteHook(func(_, titleID, xboxIP string) {
+		if titleID != "" && xboxIP != "" {
+			d.clearGameTombstones(xboxIP, titleID)
+		}
+	})
+}
+
+// GET /webui/xbox/game/deleted?ip=...
+func (d *Deps) handleWebUIXboxGameDeleted(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	ip := r.URL.Query().Get("ip")
+	out := []gameTombstone{}
+	gameTombstoneLock.Lock()
+	for _, e := range d.readGameTombstones() {
+		if e.IP == ip {
+			out = append(out, e)
+		}
+	}
+	gameTombstoneLock.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "deleted": out})
 }
