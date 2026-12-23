@@ -47,3 +47,39 @@ func TestDiscCompat_GTAVDisc2IsGOD(t *testing.T) {
 		t.Errorf("DiscCompat(GTA V, disc 2) = %q, want %q", rec.InstallType, "god")
 	}
 }
+
+// Names as they appear in the Redump catalog.
+func TestDiscFromName(t *testing.T) {
+	cases := []struct {
+		name, want string
+		number     int
+	}{
+		{"Call of Duty - Advanced Warfare (USA, Europe) (En,Fr,De,Es,It,Pl,Ru) (Install Disc)", "content", 0},
+		{"Call of Duty - Advanced Warfare (Japan) (Game Disc) (Jimakuban)", "god", 0},
+		{"Call of Duty - Ghosts (USA, Europe) (Disc 1) (Game Disc)", "god", 1},
+		{"Forza Motorsport 4 (USA) (Disc 2) (Content Install Disc) (Rev 1)", "content", 2},
+		{"Forza Motorsport 4 (USA) (Disc 1) (Play Disc)", "god", 1},
+		{"Alien - Isolation (USA, Europe) (Disc 1) (Installation Disc)", "content", 1},
+		{"Grand Theft Auto V (Japan) (Disc 1) (Install)", "content", 1},
+		{"Grand Theft Auto V (Japan) (Disc 2) (Play)", "god", 2},
+		{"Some Game (USA) (Disc 1) (DLC Installer)", "content", 1},
+		{"Dragon Age - Origins - Ultimate Edition (Germany) (Disc 2) (Zusaetzliche Inhaltspacks Installations-Disc)", "content", 2},
+		{"Borderlands 2 - Add-On Installation Disc (USA)", "content", 0},
+		{"Borderlands - Game of the Year Edition (USA) (Add-On Content Disc)", "content", 0},
+		{"Borderlands 2 - Game of the Year Edition (USA) (Add-On Disc)", "content", 0},
+		{"Battlefield 3 (USA) (Disc 2) (Single-Player Campaign)", "god", 2},
+		{"Max Payne 3 (USA) (Disc 2) (Single Player Disc 2)", "god", 2},
+		{"Assassin's Creed III (USA) (Disc 2) (Multiplayer)", "god", 2},
+		{"Battlefield Hardline (World) (Disc 1) (Install-Multiplayer)", "", 1},
+		{"Batman - Arkham City - Game of the Year Edition (USA, Europe) (Disc 2)", "", 2},
+		{"Mass Effect (USA) (Bonus Content Disc)", "", 0},
+		{"Official Xbox Magazine Game Disc 65 (USA)", "", 0},
+		{"Halo 3 (USA)", "", 0},
+	}
+	for _, c := range cases {
+		rec, number, ok := DiscFromName(c.name)
+		if rec.InstallType != c.want || number != c.number || ok != (c.want != "") {
+			t.Errorf("DiscFromName(%q) = %q %d %v, want %q %d", c.name, rec.InstallType, number, ok, c.want, c.number)
+		}
+	}
+}

@@ -20,6 +20,18 @@ const dlxbUA = "GODsend-360 (+https://github.com/ghostyshell/GODSend-360)"
 // connections for speed. outName pins the output filename; leave it empty to
 // honour the server's Content-Disposition and return the resulting path.
 func (s *Service) DownloadURL(ctx context.Context, rawURL, destDir, outName, gameName string) (string, error) {
+	job := s.App.Job(gameName)
+	defer job.Downloading()()
+	var path string
+	err := job.Run(ctx, func(ctx context.Context) error {
+		var err error
+		path, err = s.downloadURL(ctx, rawURL, destDir, outName, gameName)
+		return err
+	})
+	return path, err
+}
+
+func (s *Service) downloadURL(ctx context.Context, rawURL, destDir, outName, gameName string) (string, error) {
 	aria2c, err := s.Aria2cBinary()
 	if err != nil {
 		return "", err
@@ -43,6 +55,7 @@ func (s *Service) DownloadURL(ctx context.Context, rawURL, destDir, outName, gam
 		"--split=16",
 		"--min-split-size=1M",
 		"--file-allocation=none",
+		"--auto-save-interval=10",
 		"--console-log-level=warn",
 		"--summary-interval=5",
 		"--human-readable=true",
@@ -57,6 +70,7 @@ func (s *Service) DownloadURL(ctx context.Context, rawURL, destDir, outName, gam
 
 	s.App.Logf("DLXB DOWNLOAD [%s]: aria2c %s", gameName, safeLogURL(rawURL))
 	cmd := exec.CommandContext(ctx, aria2c, args...)
+	stopGently(cmd)
 	cmd.Env = scrubChildEnv(os.Environ())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

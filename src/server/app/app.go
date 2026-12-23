@@ -98,6 +98,7 @@ type App struct {
 	// ── sync.Map state (concurrent without external mutex) ────────────
 	JobQueue        sync.Map
 	SuppressedJobs  sync.Map // games removed via /queue/remove
+	jobControls     sync.Map // game -> *JobControl, while its job runs
 	GamePartsMap    sync.Map
 	XboxConnections sync.Map
 	InstallTypeMap  sync.Map
@@ -138,6 +139,10 @@ func (a *App) Logf(format string, args ...interface{}) {
 // LogStatus updates the job queue entry for a game (feeds Lua progress polling).
 func (a *App) LogStatus(game, state, msg string) {
 	if _, suppressed := a.SuppressedJobs.Load(game); suppressed {
+		return
+	}
+	// A progress line that was on its way when the job was paused.
+	if state == "Processing" && a.Job(game).Paused() {
 		return
 	}
 	a.JobQueue.Store(game, models.GameStatus{State: state, Message: msg})

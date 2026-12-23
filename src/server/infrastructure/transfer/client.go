@@ -70,6 +70,9 @@ func (s *Service) mkdirAll(fs xboxfs.FS, p string) {
 func (s *Service) UploadFile(fs xboxfs.FS, localPath, remotePath, gameName string,
 	transferred *int64, totalSize int64, fileNum, totalFiles int,
 	overallStart time.Time, hwm *float64) error {
+	if s.App.Job(gameName).Canceled() {
+		return app.ErrCanceled
+	}
 	f, err := os.Open(localPath)
 	if err != nil {
 		return fmt.Errorf("open %s: %v", filepath.Base(localPath), err)
@@ -152,6 +155,9 @@ func (s *Service) uploadWithRetry(fs *xboxfs.FS, xboxIP, localPath, remotePath, 
 		return nil
 	} else {
 		s.App.Logf("XBOX [%d/%d] Upload failed (%v) - reconnecting and retrying: %s", fileNum, totalFiles, err, filepath.Base(localPath))
+	}
+	if s.App.Job(gameName).Canceled() {
+		return app.ErrCanceled
 	}
 	(*fs).Close()
 	nfs, err := s.Broker.OpenRetry(xboxIP, xboxfs.Transfer)
@@ -270,6 +276,9 @@ type ftpProgressReader struct {
 }
 
 func (r *ftpProgressReader) Read(p []byte) (int, error) {
+	if r.app.Job(r.gameName).Canceled() {
+		return 0, app.ErrCanceled
+	}
 	n, err := r.reader.Read(p)
 	written := atomic.AddInt64(&r.written, int64(n))
 
@@ -587,6 +596,16 @@ func (s *Service) transferPendingJob(job PendingFTPJob) error {
 	return nil
 }
 
+// discardPending drops a canceled upload and what it was going to send.
+func (s *Service) discardPending(job PendingFTPJob) {
+	s.App.Logf("FTP PENDING: %s - cancelled, removing", job.GameName)
+	s.DeletePendingFTPJob(job.ID)
+	os.RemoveAll(job.SourceDir)
+	if job.GameDir != "" {
+		os.RemoveAll(job.GameDir)
+	}
+}
+
 // RetryFTPJobForever retries a pending FTP job indefinitely until it succeeds or is cancelled.
 func (s *Service) RetryFTPJobForever(job PendingFTPJob) {
 	backoff := 30 * time.Second
@@ -598,18 +617,21 @@ func (s *Service) RetryFTPJobForever(job PendingFTPJob) {
 		time.Sleep(backoff)
 
 		if _, suppressed := s.App.SuppressedJobs.Load(job.GameName); suppressed {
-			s.App.Logf("FTP PENDING: %s - cancelled, removing", job.GameName)
-			s.DeletePendingFTPJob(job.ID)
-			os.RemoveAll(job.SourceDir)
-			if job.GameDir != "" {
-				os.RemoveAll(job.GameDir)
-			}
+			s.discardPending(job)
 			return
 		}
 
 		s.App.Logf("FTP PENDING: Retrying %s...", job.GameName)
 		s.App.LogStatus(job.GameName, "Processing", "FTP retry: reconnecting to Xbox...")
-		if err := s.transferPendingJob(job); err != nil {
+		control := s.App.BeginJob(job.GameName)
+		err := s.transferPendingJob(job)
+		canceled := control.Canceled()
+		s.App.FinishJob(job.GameName, control)
+		if canceled {
+			s.discardPending(job)
+			return
+		}
+		if err != nil {
 			s.App.Logf("FTP PENDING: Retry failed for %s: %v", job.GameName, err)
 			s.App.LogStatus(job.GameName, "Pending FTP", fmt.Sprintf("FTP retry failed - will try again: %v", err))
 			backoff *= 2
@@ -628,6 +650,10 @@ func (s *Service) RetryFTPJobForever(job PendingFTPJob) {
 
 // SchedulePendingFTP saves the job to disk and starts retrying in the background.
 func (s *Service) SchedulePendingFTP(job PendingFTPJob) {
+	if s.App.Job(job.GameName).Canceled() {
+		s.discardPending(job)
+		return
+	}
 	if err := s.SavePendingFTPJob(job); err != nil {
 		s.App.Logf("FTP PENDING: Failed to save job for %s: %v", job.GameName, err)
 	}
@@ -822,7 +848,9 @@ func (s *Service) ResendCompletedUpload(gameName, xboxIP string) error {
 	}
 	s.App.SuppressedJobs.Delete(job.GameName)
 	s.App.LogStatus(job.GameName, "Processing", "Re-sending to Xbox...")
+	control := s.App.BeginJob(job.GameName)
 	go func() {
+		defer s.App.FinishJob(job.GameName, control)
 		if err := s.transferPendingJob(job); err != nil {
 			s.App.LogStatus(job.GameName, "Error", fmt.Sprintf("Retry upload failed: %v", err))
 			return

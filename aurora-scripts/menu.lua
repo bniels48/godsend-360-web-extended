@@ -21,11 +21,13 @@ local function parseQueueJSON(json)
         local state = json:match('"state"%s*:%s*"([^"]*)"',   objStart)
         local msg   = json:match('"message"%s*:%s*"([^"]*)"', objStart)
 
+        local objEnd = json:find("}", objStart, true)
+        local canPause = json:find('"pausable"%s*:%s*true', objStart)
         if game and game ~= "" and state and state ~= "" then
-            table.insert(entries, { game = game, state = state, message = msg or "" })
+            table.insert(entries, { game = game, state = state, message = msg or "",
+                pausable = canPause ~= nil and objEnd ~= nil and canPause < objEnd })
         end
 
-        local objEnd = json:find("}", objStart, true)
         pos = objEnd and (objEnd + 1) or (#json + 1)
     end
     return entries
@@ -34,6 +36,7 @@ end
 -- State icon prefix for the popup list (ASCII only - no UTF-8).
 local stateIcon = {
     Processing = " >> ",
+    Paused     = " || ",
     Ready      = " OK  ",
     Error      = " !! ",
     Missing    = "  ?  "
@@ -176,8 +179,9 @@ function showQueue()
             local e = entries[sel]
             local sub = Script.ShowPopupList(e.game, "A=Select", {
                 "View details",
-                "Remove from queue",
-                "Cancel",
+                (e.state == "Processing" or e.state == "Paused") and "Cancel download" or "Remove from queue",
+                "Back",
+                e.state == "Paused" and "Resume" or (e.pausable and "Pause" or nil),
             })
             if not sub or sub.Canceled then
                 -- back
@@ -201,6 +205,17 @@ function showQueue()
                         Script.ShowMessageBox("Remove", rm:sub(1, 120), "OK")
                     else
                         Script.ShowMessageBox("Remove failed", tostring(rmErr or "?"), "OK")
+                    end
+                end
+            elseif sub.Selected and sub.Selected.Key == 4 then
+                local enc = encodeGameQueryParam(e.game)
+                if enc then
+                    local resume = e.state == "Paused"
+                    local res, resErr = httpGet(SERVER_BASE .. (resume and "/queue/resume" or "/queue/pause") .. "?game=" .. enc)
+                    if res and (res:find('"paused"') or res:find('"resumed"')) then
+                        Script.ShowNotification((resume and "Resumed: " or "Paused: ") .. e.game)
+                    else
+                        Script.ShowMessageBox("Queue", tostring(res or resErr or "?"):sub(1, 160), "OK")
                     end
                 end
             end
@@ -400,7 +415,7 @@ function browseROMLibrary(platform, sysName)
                                 waitResult = waitForProcessing(cleanName)
                             end
                         end
-                    elseif state == "Processing" or state == "Pending FTP" then
+                    elseif state == "Processing" or state == "Paused" or state == "Pending FTP" then
                         waitResult = waitForProcessing(cleanName)
                     else
                         if Script.ShowMessageBox("Download",
@@ -651,7 +666,7 @@ function browseLibrary(platform)
                                         waitResult = waitForProcessing(cleanName)
                                     end
                                 end
-                            elseif state == "Processing" or state == "Pending FTP" then
+                            elseif state == "Processing" or state == "Paused" or state == "Pending FTP" then
                                 waitResult = waitForProcessing(cleanName)
                             else
                                 if Script.ShowMessageBox("Download",

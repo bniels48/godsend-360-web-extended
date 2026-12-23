@@ -18,7 +18,7 @@ func (d *Deps) handleDataStatus(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	var activeJobs int
 	d.App.JobQueue.Range(func(k, v interface{}) bool {
 		gs := v.(models.GameStatus)
-		if gs.State == "Processing" || gs.State == "Pending FTP" {
+		if gs.State == "Processing" || gs.State == "Paused" || gs.State == "Pending FTP" {
 			activeJobs++
 		}
 		return true
@@ -59,6 +59,7 @@ func (d *Deps) handleDataClear(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	// Clear all job statuses
 	d.App.JobQueue.Range(func(k, v interface{}) bool {
 		d.App.SuppressedJobs.Store(k, true)
+		d.App.Job(k.(string)).Cancel()
 		d.App.JobQueue.Delete(k)
 		return true
 	})

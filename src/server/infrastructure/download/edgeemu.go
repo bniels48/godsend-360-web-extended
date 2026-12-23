@@ -19,6 +19,7 @@ import (
 // DownloadEdgeEmuWithProgress downloads from edgeemu.net using parallel range
 // requests when supported, falling back to single-stream otherwise.
 func (s *Service) DownloadEdgeEmuWithProgress(urlStr, dest, name string) error {
+	defer s.App.Job(name).Downloading()()
 	req, err := http.NewRequest("HEAD", urlStr, nil)
 	if err == nil {
 		req.Header.Set("User-Agent", "Mozilla/5.0")
@@ -41,14 +42,24 @@ func (s *Service) DownloadEdgeEmuWithProgress(urlStr, dest, name string) error {
 
 // downloadEdgeEmuSingle is a retrying single-stream download for edgeemu.net.
 func (s *Service) downloadEdgeEmuSingle(urlStr, dest, name string) error {
+	return s.App.Job(name).Run(context.Background(), func(ctx context.Context) error {
+		return s.edgeEmuSingle(ctx, urlStr, dest, name)
+	})
+}
+
+func (s *Service) edgeEmuSingle(ctx context.Context, urlStr, dest, name string) error {
 	var lastErr error
 	for attempt := 0; attempt <= app.IAChunkRetries; attempt++ {
 		if attempt > 0 {
 			wait := time.Duration(attempt) * app.IAChunkRetryBase
 			s.App.Logf("RETRY ROM [%s] attempt %d: %v - waiting %s", name, attempt, lastErr, wait)
-			time.Sleep(wait)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
 		}
-		req, err := http.NewRequest("GET", urlStr, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
 		if err != nil {
 			lastErr = err
 			continue
@@ -118,6 +129,8 @@ func (s *Service) downloadEdgeEmuChunkedParallel(urlStr, dest, name string, tota
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	job := s.App.Job(name)
+	pausedBefore := job.PausedFor()
 	var written int64
 	startTime := time.Now()
 	progressDone := make(chan struct{})
@@ -132,7 +145,7 @@ func (s *Service) downloadEdgeEmuChunkedParallel(urlStr, dest, name string, tota
 			case now := <-ticker.C:
 				w := atomic.LoadInt64(&written)
 				pct := float64(w) / float64(totalSize) * 100
-				elapsed := now.Sub(startTime).Seconds()
+				elapsed := (now.Sub(startTime) - (job.PausedFor() - pausedBefore)).Seconds()
 				if elapsed < 0.001 {
 					elapsed = 0.001
 				}
@@ -168,7 +181,9 @@ func (s *Service) downloadEdgeEmuChunkedParallel(urlStr, dest, name string, tota
 				if ctx.Err() != nil {
 					return
 				}
-				if err := s.edgeEmuDownloadRange(ctx, urlStr, out, ss.start, ss.end, &written); err != nil {
+				if err := job.Run(ctx, func(ctx context.Context) error {
+					return s.edgeEmuDownloadRange(ctx, urlStr, out, ss.start, ss.end, &written)
+				}); err != nil {
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err

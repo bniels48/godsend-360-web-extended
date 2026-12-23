@@ -10,10 +10,12 @@ The backend listens on port `8080` by default (configurable via Electron `Backen
 | GET | `/trigger?game=<name>&platform=<p>` | Start processing a game (Aurora uses GET) |
 | GET | `/register?game=<name>&ip=<xbox-ip>&drive=...&platform=...` | Register the console IP and drive for FTP transfer |
 | GET | `/files/<name>/...` | Serve finished GOD/archive files to the Xbox over HTTP |
-| GET/POST | `/queue/remove?game=<name>` | Remove one job (`game` omitted clears all); Aurora uses GET |
+| GET/POST | `/queue/remove?game=<name>` | Cancel and remove one job (`game` omitted clears all); Aurora uses GET |
+| GET/POST | `/queue/pause?game=<name>` | Pause a running download; 409 if the job is not downloading. `/queue` marks jobs that can pause with `pausable` |
+| GET/POST | `/queue/resume?game=<name>` | Carry on with a paused download |
 | GET | `/cache-status` | Per-platform cache build state and counts (includes `dlxb` for the dlxbgame.com scrape, with `alive`/`dead` link counts) |
 | GET | `/cache-refresh?platform=<p>` | Trigger cache rebuild (`all`, an IA platform, `dlxb` / `dlxb_rgh` for a whole-site dlxbgame.com re-scrape, or `rom_<sysid>`); Electron uses GET |
-| GET | `/disc-info` | Probe a local ISO in the Transfer folder for disc compatibility metadata (used by the multi-disc install picker) |
+| GET | `/disc-info` | Disc type and recommended install format, from a local ISO in the Transfer folder or else from the name (used by the multi-disc install picker) |
 | GET | `/data/status` | Returns `active_jobs`, `pending_ftp_jobs`, `local_data_mb` - used by Electron clear-data UI |
 | GET | `/data/clear` | Cancels all jobs and pending FTP transfers, wipes `Ready/` and `Temp/` |
 | GET | `/config` | Returns server-side config readable by Lua (currently `default_drive`) |

@@ -16,8 +16,9 @@ and the server handles the rest.
   releases.
 - **Install layouts.** GOD (Games on Demand), XEX folder, content (DLC), raw
   packages and ROMs. ISO conversion is done in Go with no external tools.
-- **Multi-disc games.** The server checks each disc against a compatibility
-  table and recommends GOD or content for Disc 2 and later.
+- **Multi-disc games.** The server recommends GOD or content for each disc: from
+  its name when that says so ("Install Disc", "Game Disc"), else from a
+  compatibility table.
 - **Names.** Title names come from XboxUnity, then XboxDB, then an embedded
   list, so Aurora shows the right title.
 - **Resilience.** If the console goes away mid-transfer, the job is kept and
@@ -49,7 +50,7 @@ and the server handles the rest.
   Leaving Kids Mode takes your Aurora passcode. See
   [building.md](building.md#the-launch-mode-plugin).
 - **Job queue.** Downloads, conversions and transfers in one list with speed and
-  progress. Remove finished or stuck jobs.
+  progress. Pause, resume or cancel each download. Remove finished or stuck jobs.
 
 ## DLC and title updates
 

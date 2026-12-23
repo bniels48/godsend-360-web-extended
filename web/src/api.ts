@@ -2,7 +2,7 @@ export type Source = 'local' | 'minerva' | 'ia' | 'rom' | 'dlxb'
 export type InstallType = 'god' | 'content' | 'xex'
 // retryable: GODsend kept this finished upload's files, so it can be re-sent
 // without downloading or converting anything again.
-export type Job = { game: string; state: string; message: string; kind?: 'game' | 'ftp'; progress?: number; removeId?: number; retryable?: boolean; keptBytes?: number }
+export type Job = { game: string; state: string; message: string; kind?: 'game' | 'ftp'; progress?: number; removeId?: number; retryable?: boolean; keptBytes?: number; pausable?: boolean }
 export type ServerConfig = { default_drive?: string; custom_god_path?: string; custom_xex_path?: string }
 export type BrowseResult = { games: string[]; loading?: { loaded: number; total: number } }
 export type FtpEntry = { name: string; type: 'dir' | 'file'; size?: number }
@@ -157,6 +157,10 @@ export async function getUnifiedQueue(): Promise<Job[]> {
       removeId: job.id,
     })),
   ]
+}
+
+export async function pauseGameJob(game: string, resume: boolean): Promise<void> {
+  await request(query(resume ? '/queue/resume' : '/queue/pause', { game }), { method: 'POST' })
 }
 
 export async function removeGameJob(game: string): Promise<void> {

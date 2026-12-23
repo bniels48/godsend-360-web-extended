@@ -11,6 +11,12 @@ Adapted from [Iso2God by r4dius](https://github.com/r4dius/Iso2God) with additio
 
 ---
 
+The disc's own name comes first: "(Install Disc)" and "(Add-On Content Disc)" are
+Content, "(Game Disc)", "(Play)" and "(Single Player)" are GOD. The tables below
+are for names that do not say.
+
+---
+
 ## Games with Known Compatibility Notes
 
 ### Content install required (Disc 2 = DLC/bonus content loaded by Disc 1)
@@ -30,6 +36,8 @@ Adapted from [Iso2God by r4dius](https://github.com/r4dius/Iso2God) with additio
 | Dante's Inferno | 4541085F | Disc 2 is bonus content |
 | Dead Space | 45410850 | Disc 2 is bonus content |
 | Dragon Age: Origins | 45410889 | Disc 2 is bonus content |
+| Forza Motorsport 3 | 4D53082D | Disc 2 is a content install disc (cars and tracks); install as Content |
+| Forza Motorsport 4 | 4D53087F | Disc 2 is a content install disc (cars and tracks); install as Content |
 | L.A. Noire | 524B4005 | Disc 2 is bonus content; install as Content |
 | Mass Effect 2 | 4541082E | Disc 2 is bonus content |
 | Mass Effect 3 | 4541097C | Disc 2 is bonus content |
@@ -49,8 +57,6 @@ Adapted from [Iso2God by r4dius](https://github.com/r4dius/Iso2God) with additio
 | Deus Ex: Human Revolution | 0B4607F2 | Disc 2 is game continuation; install as GOD |
 | Final Fantasy XIII | 4D5307E6 | Disc 2 is game continuation |
 | Final Fantasy XIII-2 | 4D5307F1 | Disc 2 is game continuation |
-| Forza Motorsport 3 | 4D53082D | Disc 2 (car/track data); install as GOD |
-| Forza Motorsport 4 | 4D53087F | Disc 2 (car/track data); install as GOD |
 | GTA IV | 5345200A | Disc 2 is game continuation |
 | Halo 3: ODST | 4D530877 | Disc 2 is multiplayer/Halo 3 disc |
 | Lost Odyssey | 4D530830 | 4-disc game; all discs are GOD |
