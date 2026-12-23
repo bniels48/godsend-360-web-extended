@@ -38,7 +38,8 @@ XEX_LINK=/path/to/xex-link src/launchmode/build.sh          # build/LaunchMode.x
 Copy `LaunchMode.xex` to `Hdd:\`, set a free slot in launch.ini, for example
 `plugin5 = Hdd:\LaunchMode.xex`, and restart. It is made for dashboard 17559.
 It writes `Hdd:\LaunchMode.log` at start and on each use. If it misbehaves,
-clear that slot in launch.ini or delete the file.
+clear that slot in launch.ini or delete the file. After a start that froze
+within half a minute, it stays idle for one boot.
 
 ## Tests and checks
 

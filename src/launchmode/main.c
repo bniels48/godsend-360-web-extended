@@ -240,6 +240,7 @@ static int file_write(const char *path, const char *buf, size_t len)
 
 /* ---- modes ------------------------------------------------------------------- */
 
+#define GUARD "LaunchMode.guard"
 #define FILE_MAX 0xC000 /* a stock launch.ini is 13 KB */
 #define MODES_MAX 32
 static char g_modes[MODES_MAX][68];
@@ -849,10 +850,21 @@ void lm_thread(void)
 	sleep_ms(6000);
 	while (!resolve("xam.xex", K_COUNT, F_COUNT))
 		sleep_ms(1000);
-	g_ready = (u32)install();
+	/* If the last start never got past its first half minute, assume this
+	 * plugin froze the console and sit this one out, so it can be removed. */
+	char state = 0;
+	size_t n = 0;
+	const int skip = file_read(GUARD, &state, 1, &n) != 0 && state == '1';
+	file_write(GUARD, skip ? "0" : "1", 1);
+	if (skip)
+		logs("the last start did not finish, so staying idle", 0);
+	else
+		g_ready = (u32)install();
 	logs("ready", g_ready);
-	for (;;)
+	for (u32 loops = 0;; loops++)
 	{
+		if (loops == 300 && !skip)
+			file_write(GUARD, "0", 1);
 		const u32 want = g_request;
 		if (want)
 		{
