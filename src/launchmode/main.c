@@ -716,6 +716,21 @@ static u32 send(xobj o, u32 kind, void *data, u32 size)
 	return CALLP(lm_real_message, o, P(&m));
 }
 
+/* Buttons and headings take their text in a message; XuiTextElementSetText is
+ * only for the bare text inside them. */
+static void set_text(xobj o, const wch *text)
+{
+	u32 d[10] = {0, 0, 0, P(text)};
+	send(o, XM_SET_TEXT, d, sizeof d);
+}
+
+static const wch *get_text(xobj o)
+{
+	u32 d[10] = {0};
+	send(o, XM_GET_TEXT, d, sizeof d);
+	return (const wch *)(uintptr_t)d[3];
+}
+
 static int shown(xobj o)
 {
 	u32 v = 0;
@@ -1004,7 +1019,7 @@ static void scroll(int i)
 #define SLOTS 10 /* rows that fit between the page's heading and its hints */
 static xobj g_hidden[16];
 static int g_hidden_n, g_first, g_rows, g_restart, g_settle, g_eat_b;
-static wch g_heading[64];
+static wch g_heading[64], g_row_text[SLOTS][96];
 
 /* Which row of the list an object is, or -1. */
 static int slot_of(xobj o)
@@ -1035,12 +1050,12 @@ static void set_heading(const wch *text)
 {
 	const xobj head = find_child(g_list, L"labelHeading");
 	if (head && g_heading[0])
-		CALLP(g_real_text, head, P(text));
+		set_text(head, text);
 }
 
 static void fill_rows(void)
 {
-	static wch text[SLOTS][96];
+	wch (*const text)[96] = g_row_text;
 	for (int i = 0; i < SLOTS; i++)
 	{
 		const xobj o = slot(i);
@@ -1059,7 +1074,7 @@ static void fill_rows(void)
 		if (on)
 		{
 			const xobj label = find_deep(o, LABEL_ID, 4);
-			CALLP(g_real_text, o, P(text[i]));
+			set_text(o, text[i]);
 			if (label)
 				CALLP(g_real_text, label, P(text[i]));
 		}
@@ -1109,7 +1124,6 @@ static int make_slots(xobj column)
 		ours = our_button(column);
 	wch heading[64];
 	vec3 at, low, mine;
-	u32 prop = 0, value[12];
 	if (!off || !top || !last || !ours || (hr_t)CALL(X_GetPos, top, P(&at)) < 0 ||
 		(hr_t)CALL(X_GetPos, last, P(&low)) < 0 || (hr_t)CALL(X_GetPos, ours, P(&mine)) < 0)
 		return 0;
@@ -1133,12 +1147,10 @@ static int make_slots(xobj column)
 	}
 	heading[0] = 0;
 	const xobj head = find_child(column, L"labelHeading");
-	memset(value, 0, sizeof value);
-	CALL(X_ValInit, P(value));
-	if (head && (hr_t)CALL(X_PropId, head, P(L"Text"), P(&prop)) >= 0 &&
-		(hr_t)CALL(X_GetProp, head, prop, 0, P(value)) >= 0 && value[0] == 5 && value[1])
-		wadd(heading, 64, (const wch *)(uintptr_t)value[1]);
-	CALL(X_ValFree, P(value));
+	const wch *text = head ? get_text(head) : NULL;
+	if (text)
+		wadd(heading, 64, text);
+	logs("heading found", heading[0]);
 	memcpy(g_heading, heading, sizeof heading);
 	g_hidden_n = 0;
 	return 1;
@@ -1244,7 +1256,7 @@ u32 lm_on_scene(const wch *base, const wch *path, void *init, xobj *scene)
 	g_columns[slot] = column;
 	const xobj entry = our_button(column);
 	const xobj label = find_deep(entry, LABEL_ID, 4);
-	CALLP(g_real_text, entry, P(CAPTION));
+	set_text(entry, CAPTION);
 	if (label)
 		CALLP(g_real_text, label, P(CAPTION));
 	place(column);
@@ -1268,6 +1280,16 @@ u32 lm_on_message(xobj o, xmsg *m)
 		press_row(slot_of(o), ((u8 *)m->data)[4]);
 		m->handled = 1;
 		return 0;
+	}
+	if (g_ready && g_list && m->kind == XM_GET_TEXT && m->data && slot_of(o) >= 0 && in_our_column(o))
+	{
+		const u32 r = CALLP(lm_real_message, o, P(m));
+		if (!((u32 *)m->data)[2])
+		{
+			((u32 *)m->data)[3] = P(g_row_text[slot_of(o)]);
+			m->handled = 1;
+		}
+		return r;
 	}
 	if (!g_ready || !m->data || !is_our_button(o))
 	{

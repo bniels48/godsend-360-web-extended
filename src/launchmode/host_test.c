@@ -202,7 +202,11 @@ static u32 fake(int f, const u32 *a)
 	}
 	case X_GetPos: *(vec3 *)PTR(1) = (vec3){g_obj[a[0]].x, g_obj[a[0]].y, 0}; return 0;
 	case X_SetPos: g_obj[a[0]].x = ((vec3 *)PTR(1))->x, g_obj[a[0]].y = ((vec3 *)PTR(1))->y; return 0;
-	case X_SetText: g_obj[a[0]].text = PTR(1); return 0;
+	case X_SetText: /* only bare text takes this, as on the console */
+		if (!wsame(g_obj[a[0]].id, L"text_Label"))
+			return 0x80300016;
+		g_obj[a[0]].text = PTR(1);
+		return 0;
 	case X_Input: g_keys_sent++; return 0;
 	case X_Frame: return 0;
 	case X_Nav: return 777;
@@ -250,6 +254,8 @@ static u32 fake(int f, const u32 *a)
 		xmsg *m = PTR(1);
 		if (m->kind == XM_SHOWN) *(u32 *)m->data = (u32)g_obj[a[0]].shown;
 		if (m->kind == XM_SHOW) g_obj[a[0]].shown = (int)*(u32 *)m->data;
+		if (m->kind == XM_SET_TEXT) { CHECK(m->data_size == 40); g_obj[a[0]].text = (const wch *)(uintptr_t)((u32 *)m->data)[3]; }
+		if (m->kind == XM_GET_TEXT) ((u32 *)m->data)[3] = P(g_obj[a[0]].text);
 		if (m->kind == XM_PRESS) g_obj[a[0]].pressed++;
 		return 0;
 	}
@@ -544,6 +550,10 @@ static void test_guide(void)
 	CHECK(g_obj[ROW(0)].y == 330 && g_obj[ROW(4)].y == 510 && g_obj[ROW(4)].shown && !g_obj[ROW(5)].shown);
 	CHECK(lm_on_nav((u32)ROW(0), 0, 0, 1) == (u32)ROW(4) && lm_on_nav((u32)ROW(4), 1, 0, 1) == (u32)ROW(0) && lm_on_nav((u32)ROW(1), 1, 0, 1) == (u32)ROW(2));
 	const int first_row = ROW(0);
+	get.handled = src[3] = 0;
+	lm_on_message((u32)ROW(1), &get);
+	narrow((const wch *)(uintptr_t)src[3], row_text);
+	CHECK(get.handled && !strcmp(row_text, "kids mode"));
 	PRESS(ROW(0)); /* the same press still going */
 	CHECK(!g_request);
 	/* The page showing a row again does not last. */
@@ -656,6 +666,7 @@ static void test_guide(void)
 	}
 	add(row[6], L"XuiButtonGuide", 1, 0);
 	const int proto = add(g_scene_root, L"btnXamShutdown", 1, 0);
+	const int proto_label = add(add(proto, L"XuiButtonGuide", 1, 0), L"text_Label", 1, 0);
 	g_obj[proto].text = L"Proto";
 	lm_on_scene(NULL, L"SettingsTabSignedIn.xur", NULL, &scene);
 	const int mine = g_obj_n;
@@ -663,8 +674,8 @@ static void test_guide(void)
 	CHECK(g_obj[mine].wide == 323 && g_obj[mine].high == 28 && g_obj[mine].y == 224 && wsame(g_obj[mine].text, cap));
 	lm_on_scene(NULL, L"again.xur", NULL, &scene);
 	CHECK(g_obj_n == mine); /* one is enough */
-	lm_on_text((u32)proto, L"Proto 2");
-	CHECK(g_obj[proto].y == 0 && wsame(g_obj[proto].text, L"Proto 2"));
+	lm_on_text((u32)proto_label, L"Proto 2");
+	CHECK(g_obj[proto].y == 0 && wsame(g_obj[proto].text, L"Proto") && wsame(g_obj[proto_label].text, L"Proto 2"));
 	p.handled = 0, g_request = 0;
 	lm_on_message((u32)proto, &p);
 	CHECK(!p.handled && g_obj[proto].pressed == 1 && !g_request);
