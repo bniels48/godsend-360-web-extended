@@ -18,7 +18,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ReLive's NXE theme it also puts Turn Off Console, which that theme loses, back
   in the list.
 - LaunchMode in ReLive's Blades theme, which has no Settings tab: the entry is on
-  the Personal Settings page, under Shut Down.
+  the Personal Settings page, under Shut Down. It turns that page into a list of
+  all the modes, and asks there whether to restart; B goes back.
 - LaunchMode next to Proto: Proto's own entry stays at the top of the tab, and
   the tab scrolls when it holds more rows than fit.
 - Applying a profile keeps the plugin in a free plugin slot when

@@ -52,12 +52,12 @@ enum
 	X_FirstChild = K_COUNT, X_GetId, X_Next, X_Parent, X_Input, X_Scene, X_Message, X_SetText, X_Frame,
 	X_IsValid, X_SetPos, X_GetPos, X_MsgBox, X_Nav, X_Outer,
 	X_Create, X_Destroy, X_AddChild, X_SetBounds, X_PropId, X_SetProp, X_ValInit, X_ValFree, X_ValString,
-	X_GetVisual, X_AttachVisual, X_GetProp, X_HasFocus, F_COUNT
+	X_GetVisual, X_AttachVisual, X_GetProp, X_HasFocus, X_SetFocus, F_COUNT
 };
 static const u16 g_ordinals[F_COUNT] = {
 	0x00D, 0x019, 0x028, 0x05A, 0x0CF, 0x0D2, 0x0DB, 0x0E4, 0x0F0, 0x0FF, 0x00B, 0x00F,
 	0x32B, 0x32E, 0x330, 0x331, 0x349, 0x357, 0x35F, 0x363, 0x365, 0x368, 0x3B1, 0x3DF, 0x2CA, 0x396, 0x33F,
-	0x325, 0x326, 0x328, 0x336, 0x348, 0x37C, 0x379, 0x37A, 0x37B, 0x395, 0x38A, 0x347, 0x3E2,
+	0x325, 0x326, 0x328, 0x336, 0x348, 0x37C, 0x379, 0x37A, 0x37B, 0x395, 0x38A, 0x347, 0x3E2, 0x337,
 };
 static void *g_fn[F_COUNT];
 
@@ -127,6 +127,13 @@ static void waddn(wch *d, size_t cap, u32 v)
 		b[--i] = (char)('0' + v % 10);
 	while (v /= 10);
 	wadda(d, cap, b + i);
+}
+
+static int same(const char *a, const char *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	return *a == *b;
 }
 
 /* "Kids_Mode.ini" as people read it: "Kids Mode". */
@@ -354,6 +361,12 @@ static const wch *apply_mode(const char *file, wch *notes, size_t cap)
 /* ---- message boxes -------------------------------------------------------------- */
 
 static volatile u32 g_ready, g_request, g_close_guide, g_back, g_two_deep;
+/* g_request is the pad + 1, plus one of these. */
+enum { TASK_MENU = 0, TASK_LOAD = 0x100, TASK_APPLY = 0x200, TASK_RESTART = 0x300 };
+/* What the worker has ready for the page in the Blades guide. */
+enum { PAGE_NONE, PAGE_MODES, PAGE_RESTART };
+static volatile u32 g_page, g_pick;
+static char g_now[68]; /* the mode in launch.ini */
 static u32 g_result[2]; /* the button, or the four 16-bit key codes of a passcode */
 
 /* Shows a box and waits. Returns the button, or -1 if it was closed with B.
@@ -454,6 +467,33 @@ static int unlock(u32 user)
 	return 0;
 }
 
+static void restart(void)
+{
+	file_write(GUARD, "0", 1); /* this start went fine */
+	sleep_ms(500);
+	CALL(K_HalReturnToFirmware, 1); /* a full hardware restart */
+}
+
+/* Says how applying a mode went, and offers to restart. */
+static void finish(u32 user, int pick, const wch *error, const wch *notes)
+{
+	static wch text[640];
+	const wch *buttons[2] = {L"Yes", L"No"}, *ok = L"OK";
+	logs(error ? "apply failed, mode" : "applied mode", (u32)pick);
+	if (error)
+	{
+		ask(user, CAPTION, error, &ok, 1);
+		return;
+	}
+	text[0] = 0;
+	add_mode_name(text, 640, g_modes[pick]);
+	wadd(text, 640, L" is set.");
+	wadd(text, 640, notes);
+	wadd(text, 640, L"\n\nIt takes effect after a restart. Restart now?");
+	if (ask(user, CAPTION, text, buttons, 2) == 0)
+		restart();
+}
+
 static void show_menu(u32 user)
 {
 	static wch text[640], label[3][80];
@@ -516,32 +556,13 @@ static void show_menu(u32 user)
 			page = (page + 1) % pages;
 	}
 
-	text[0] = 0;
-	add_mode_name(text, 640, g_modes[pick]);
-	wadd(text, 640, L" is set.");
 	static wch notes[320];
 	notes[0] = 0;
 	const wch *error = apply_mode(g_modes[pick], notes, 320);
-	logs(error ? "apply failed, mode" : "applied mode", (u32)pick);
-	if (error)
-	{
-		buttons[0] = L"OK";
-		ask(user, CAPTION, error, buttons, 1);
-		return;
-	}
-	wadd(text, 640, notes);
-	wadd(text, 640, L"\n\nIt takes effect after a restart. Restart now?");
-	buttons[0] = L"Yes";
-	buttons[1] = L"No";
-	if (ask(user, CAPTION, text, buttons, 2) == 0)
-	{
-		file_write(GUARD, "0", 1); /* this start went fine */
-		sleep_ms(500);
-		CALL(K_HalReturnToFirmware, 1); /* a full hardware restart */
-	}
+	finish(user, pick, error, notes);
 }
 
-static void run_menu(u32 user)
+static int take_buffers(u32 user)
 {
 	const wch *ok = L"OK";
 	g_old = (char *)(uintptr_t)CALL(K_Alloc, 3 * FILE_MAX, 0x4C4D6F64, 2);
@@ -549,12 +570,77 @@ static void run_menu(u32 user)
 	{
 		logs("no memory for the menu", 0);
 		ask(user, CAPTION, L"There is not enough free memory to open the menu right now.", &ok, 1);
-		return;
+		return 0;
 	}
 	g_new = g_old + FILE_MAX;
 	g_check = g_new + FILE_MAX;
+	return 1;
+}
+
+static void run_menu(u32 user)
+{
+	if (!take_buffers(user))
+		return;
 	show_menu(user);
 	CALL(K_Free, P(g_old));
+}
+
+/* Message boxes need the Guide closed: the page now, the rest from ask(). */
+static void leave_page(void)
+{
+	g_back = 1;
+	sleep_ms(200);
+	g_two_deep = 1;
+}
+
+/* The Blades guide shows the modes as a list on its own page. Only what does
+ * not fit there, such as a passcode or an error, still takes a box. */
+static void run_task(u32 want)
+{
+	const u32 user = (want & 0xFF) - 1, task = want & 0xF00;
+	static wch notes[320];
+	size_t n = 0;
+	if (task == TASK_MENU)
+	{
+		run_menu(user);
+		return;
+	}
+	if (task == TASK_RESTART)
+	{
+		restart();
+		return;
+	}
+	if (!take_buffers(user))
+		return;
+	if (task == TASK_LOAD)
+	{
+		list_modes();
+		g_now[0] = 0;
+		if (file_read("launch.ini", g_old, FILE_MAX, &n) == 1)
+			ini_applied(g_old, n, g_now, sizeof g_now);
+		CALL(K_Free, P(g_old));
+		logs("list opened, modes", (u32)g_mode_count);
+		if (g_mode_count && !ini_is_kids(g_now))
+			g_page = PAGE_MODES;
+		else
+		{
+			leave_page();
+			run_menu(user);
+		}
+		return;
+	}
+	const int pick = (int)g_pick;
+	notes[0] = 0;
+	const wch *error = apply_mode(g_modes[pick], notes, 320);
+	CALL(K_Free, P(g_old));
+	if (!error && !notes[0])
+	{
+		logs("applied mode", (u32)pick);
+		g_page = PAGE_RESTART;
+		return;
+	}
+	leave_page();
+	finish(user, pick, error, notes);
 }
 
 /* ---- the Guide (all of this runs on its UI thread) --------------------------- */
@@ -785,6 +871,10 @@ static xobj end_row(xobj column, int bottom)
 	return best;
 }
 
+static xobj g_list; /* the page showing a list of modes, or 0 */
+static int slot_of(xobj o);
+static xobj list_nav(int i, u32 down);
+
 /* Where the D-pad goes from a control: 0 is up, 1 is down. Not every theme
  * links the hidden button to its neighbours. */
 u32 lm_on_nav(xobj o, u32 way, u32 skip_disabled, u32 skip_hidden)
@@ -792,6 +882,11 @@ u32 lm_on_nav(xobj o, u32 way, u32 skip_disabled, u32 skip_hidden)
 	if (g_ready && way <= 1 && in_our_column(o))
 	{
 		const xobj column = parent_of(o), last = end_row(column, 1);
+		if (g_list == column)
+		{
+			const xobj to = list_nav(slot_of(o), way);
+			return to ? to : o;
+		}
 		/* A control has a handle for each class it derives from; the ones
 		 * found through its parent are the outer ones. */
 		const xobj self = CALL(X_Outer, o);
@@ -836,7 +931,7 @@ static void set_string(xobj o, const wch *name, const wch *text)
 
 /* Makes a button that looks like the row `like`. A visual's Id is the name of
  * the style it came from. */
-static xobj make_button(xobj column, xobj like)
+static xobj make_button(xobj column, xobj like, const wch *id)
 {
 	float size[2];
 	xobj b = 0, visual = 0;
@@ -846,12 +941,12 @@ static xobj make_button(xobj column, xobj like)
 	CALL(X_Create, P(L"XuiButton"), P(&b));
 	if (!b)
 		return 0;
-	set_string(b, L"Id", MADE_ID);
+	set_string(b, L"Id", id);
 	if ((hr_t)CALL(X_GetVisual, like, P(&visual)) >= 0 && visual && (hr_t)CALL(X_GetId, visual, P(&style)) >= 0 &&
 		style && style[0])
 		set_string(b, L"Visual", style);
 	lm_call_size(g_fn[X_SetBounds], b, size);
-	if (!has_id(b, MADE_ID) || (hr_t)CALL(X_AddChild, column, b) < 0)
+	if (!has_id(b, id) || (hr_t)CALL(X_AddChild, column, b) < 0)
 	{
 		CALL(X_Destroy, b);
 		logs("could not add a button", column);
@@ -904,6 +999,212 @@ static void scroll(int i)
 	}
 }
 
+/* ---- the list of modes on the Blades guide's page ---- */
+
+#define SLOTS 10 /* rows that fit between the page's heading and its hints */
+static xobj g_hidden[16];
+static int g_hidden_n, g_first, g_rows, g_restart, g_settle, g_eat_b;
+static wch g_heading[64];
+
+/* Which row of the list an object is, or -1. */
+static int slot_of(xobj o)
+{
+	const wch *s = NULL;
+	static const wch name[] = L"btnMode";
+	if (!g_list || (hr_t)CALL(X_GetId, o, P(&s)) < 0 || !s)
+		return -1;
+	for (int i = 0; i < 7; i++)
+		if (s[i] != name[i])
+			return -1;
+	return s[7] >= '0' && s[7] < '0' + SLOTS && !s[8] ? s[7] - '0' : -1;
+}
+
+static xobj slot(int i)
+{
+	wch id[9] = L"btnMode0";
+	id[7] = (wch)('0' + i);
+	return find_child(g_list, id);
+}
+
+static void show(xobj o, u32 on)
+{
+	send(o, XM_SHOW, &on, 4);
+}
+
+static void set_heading(const wch *text)
+{
+	const xobj head = find_child(g_list, L"labelHeading");
+	if (head && g_heading[0])
+		CALLP(g_real_text, head, P(text));
+}
+
+static void fill_rows(void)
+{
+	static wch text[SLOTS][96];
+	for (int i = 0; i < SLOTS; i++)
+	{
+		const xobj o = slot(i);
+		const int on = g_first + i < g_rows;
+		if (!o)
+			continue;
+		text[i][0] = 0;
+		if (on && g_restart)
+			wadd(text[i], 96, i ? L"No" : L"Yes");
+		else if (on)
+		{
+			add_mode_name(text[i], 96, g_modes[g_first + i]);
+			if (same(g_modes[g_first + i], g_now))
+				wadd(text[i], 96, L" (current)");
+		}
+		if (on)
+		{
+			const xobj label = find_deep(o, LABEL_ID, 4);
+			CALLP(g_real_text, o, P(text[i]));
+			if (label)
+				CALLP(g_real_text, label, P(text[i]));
+		}
+		if (shown(o) != on)
+			show(o, (u32)on);
+	}
+}
+
+/* Hides the page's own rows, and again if the Guide shows one. */
+static void hide_rows(void)
+{
+	int guard = 40;
+	for (xobj c = first_child(g_list); c && guard--; c = next_of(c))
+	{
+		if (!is_row(c) || slot_of(c) >= 0 || !shown(c))
+			continue;
+		int known = 0;
+		for (int i = 0; i < g_hidden_n; i++)
+			known |= g_hidden[i] == c;
+		if (!known && g_hidden_n == 16)
+			continue;
+		if (!known)
+			g_hidden[g_hidden_n++] = c;
+		show(c, 0);
+	}
+}
+
+static void close_list(void)
+{
+	const xobj ours = our_button(g_list);
+	for (int i = 0; i < g_hidden_n; i++)
+		show(g_hidden[i], 1);
+	CALL(X_SetFocus, ours);
+	for (int i = 0; i < SLOTS; i++)
+	{
+		const xobj o = slot(i);
+		if (o)
+			show(o, 0);
+	}
+	set_heading(g_heading);
+	g_list = 0;
+}
+
+static int make_slots(xobj column)
+{
+	const xobj off = find_child(column, BLADES_NEIGHBOUR_ID), top = end_row(column, 0), last = end_row(column, 1),
+		ours = our_button(column);
+	wch heading[64];
+	vec3 at, low, mine;
+	u32 prop = 0, value[12];
+	if (!off || !top || !last || !ours || (hr_t)CALL(X_GetPos, top, P(&at)) < 0 ||
+		(hr_t)CALL(X_GetPos, last, P(&low)) < 0 || (hr_t)CALL(X_GetPos, ours, P(&mine)) < 0)
+		return 0;
+	const float pitch = mine.y - low.y;
+	g_list = column;
+	for (int i = 0; i < SLOTS; i++, at.y += pitch)
+	{
+		wch id[9] = L"btnMode0";
+		id[7] = (wch)('0' + i);
+		xobj o = slot(i);
+		if (!o)
+			o = make_button(column, off, id);
+		if (!o)
+		{
+			for (int j = 0; j < i; j++)
+				show(slot(j), 0);
+			g_list = 0;
+			return 0;
+		}
+		CALL(X_SetPos, o, P(&at));
+	}
+	heading[0] = 0;
+	const xobj head = find_child(column, L"labelHeading");
+	memset(value, 0, sizeof value);
+	CALL(X_ValInit, P(value));
+	if (head && (hr_t)CALL(X_PropId, head, P(L"Text"), P(&prop)) >= 0 &&
+		(hr_t)CALL(X_GetProp, head, prop, 0, P(value)) >= 0 && value[0] == 5 && value[1])
+		wadd(heading, 64, (const wch *)(uintptr_t)value[1]);
+	CALL(X_ValFree, P(value));
+	memcpy(g_heading, heading, sizeof heading);
+	g_hidden_n = 0;
+	return 1;
+}
+
+/* Shows what the worker has ready. Returns 0 if the page cannot hold it. */
+static int open_list(xobj column, int restart_page)
+{
+	int at = 0;
+	if (!g_list && !make_slots(column))
+		return 0;
+	g_restart = restart_page;
+	g_rows = restart_page ? 2 : g_mode_count;
+	g_first = 0;
+	for (int i = 0; !restart_page && i < g_mode_count; i++)
+		if (same(g_modes[i], g_now))
+			at = i;
+	if (at >= SLOTS)
+		g_first = at - SLOTS + 1;
+	fill_rows();
+	set_heading(restart_page ? L"Restart now?" : CAPTION);
+	CALL(X_SetFocus, slot(at - g_first));
+	hide_rows();
+	g_settle = 15; /* frames, so one press is not taken twice */
+	return 1;
+}
+
+/* Up and down in the list; it wraps, and moves on when there are more rows. */
+static xobj list_nav(int i, u32 down)
+{
+	const int seen = g_rows < SLOTS ? g_rows : SLOTS;
+	if (i < 0)
+		return slot(0);
+	int to = i + (down ? 1 : -1), first = g_first;
+	if (to < 0)
+	{
+		to = first ? 0 : seen - 1;
+		first = first ? first - 1 : g_rows - seen;
+	}
+	else if (to >= seen)
+	{
+		const int more = first + seen < g_rows;
+		to = more ? seen - 1 : 0;
+		first = more ? first + 1 : 0;
+	}
+	if (first != g_first)
+	{
+		g_first = first;
+		fill_rows();
+	}
+	return slot(to);
+}
+
+static void press_row(int i, u32 user)
+{
+	if (g_settle || g_request || g_page || g_first + i >= g_rows)
+		return;
+	if (g_restart && i)
+	{
+		close_list();
+		return;
+	}
+	g_pick = (u32)(g_first + i);
+	g_request = 1 + (user < 4 ? user : 0) + (g_restart ? TASK_RESTART : TASK_APPLY);
+}
+
 u32 lm_on_scene(const wch *base, const wch *path, void *init, xobj *scene)
 {
 	ENTER(4);
@@ -936,7 +1237,7 @@ u32 lm_on_scene(const wch *base, const wch *path, void *init, xobj *scene)
 		log_column(column);
 		/* A spare button that already shows is someone else's: Proto's own
 		 * menu is one. That stays as it is, and ours is a new one. */
-		if ((!spare || shown(spare)) && !find_child(column, MADE_ID) && !make_button(column, like))
+		if ((!spare || shown(spare)) && !find_child(column, MADE_ID) && !make_button(column, like, MADE_ID))
 			return r;
 		g_scroll[slot] = 0;
 	}
@@ -962,6 +1263,12 @@ u32 lm_on_text(xobj o, const wch *text)
 
 u32 lm_on_message(xobj o, xmsg *m)
 {
+	if (g_ready && g_list && m->kind == XM_PRESS && m->data && slot_of(o) >= 0 && in_our_column(o))
+	{
+		press_row(slot_of(o), ((u8 *)m->data)[4]);
+		m->handled = 1;
+		return 0;
+	}
 	if (!g_ready || !m->data || !is_our_button(o))
 	{
 		ENTER(1);
@@ -973,14 +1280,15 @@ u32 lm_on_message(xobj o, xmsg *m)
 	if (m->kind == XM_PRESS)
 	{
 		const u32 user = ((u8 *)m->data)[4];
-		/* Personal Settings is a page below the Blades guide's first one. */
-		g_two_deep = find_child(parent_of(o), BLADES_NEIGHBOUR_ID) != 0;
-		g_request = 1 + (user < 4 ? user : 0);
-		g_close_guide = 1;
+		const int blades = find_child(parent_of(o), BLADES_NEIGHBOUR_ID) != 0;
 		m->handled = 1;
+		if (blades && (g_request || g_page))
+			return 0; /* already on it */
+		g_request = 1 + (user < 4 ? user : 0) + (blades ? TASK_LOAD : TASK_MENU);
+		g_close_guide = !blades;
 		return 0; /* the hidden button's own action never runs */
 	}
-	if (m->kind == XM_SHOW)
+	if (m->kind == XM_SHOW && !g_list)
 		d[0] = 1;
 	if (m->kind == XM_SET_TEXT)
 		d[3] = P(CAPTION);
@@ -1004,6 +1312,14 @@ static void press_back(u32 user)
 
 u32 lm_on_input(u16 *key)
 {
+	/* B in the list goes back to the page's own rows. */
+	if (g_ready && key && key[0] == 0x5801 && (g_eat_b || (g_list && CALL(X_IsValid, g_list))))
+	{
+		if (key[2] & 1 && !g_eat_b && !g_request)
+			close_list();
+		g_eat_b = !(key[2] & 2);
+		return 0;
+	}
 	ENTER(2);
 	const u32 r = CALLP(g_real_input, P(key));
 	LEAVE(2);
@@ -1013,6 +1329,19 @@ u32 lm_on_input(u16 *key)
 		press_back(key[3] >> 8);
 	}
 	return r;
+}
+
+/* The worker is done: show its list, if the page is still there. */
+static void show_page(void)
+{
+	const int restart_page = g_page == PAGE_RESTART;
+	xobj column = 0;
+	for (int i = 0; i < 4; i++)
+		if (g_columns[i] && CALL(X_IsValid, g_columns[i]) && find_child(g_columns[i], BLADES_NEIGHBOUR_ID))
+			column = g_columns[i];
+	g_page = PAGE_NONE;
+	if (column && !open_list(column, restart_page))
+		logs("no list on this page", column);
 }
 
 u32 lm_on_frame(void)
@@ -1029,13 +1358,21 @@ u32 lm_on_frame(void)
 		const u32 want = g_request;
 		g_back = 0;
 		if (want)
-			press_back(want - 1);
+			press_back((want & 0xFF) - 1);
 	}
+	if (g_list && !CALL(X_IsValid, g_list))
+		g_list = 0;
+	if (g_settle)
+		g_settle--;
+	if (g_page)
+		show_page();
 	for (int i = 0; i < 4; i++)
 	{
 		if (!g_columns[i])
 			continue;
-		if (CALL(X_IsValid, g_columns[i]))
+		if (g_list && g_columns[i] == g_list)
+			hide_rows();
+		else if (CALL(X_IsValid, g_columns[i]))
 		{
 			place(g_columns[i]);
 			scroll(i);
@@ -1213,7 +1550,7 @@ void lm_thread(void)
 		const u32 want = g_request;
 		if (want)
 		{
-			run_menu(want - 1);
+			run_task(want);
 			g_request = 0;
 		}
 		if (g_log_saved != g_log_len)

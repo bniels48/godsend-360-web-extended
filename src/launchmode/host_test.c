@@ -66,7 +66,7 @@ static void script(int n, const int *v)
 #define SCRIPT(...) script(sizeof((int[]){__VA_ARGS__}) / sizeof(int), (int[]){__VA_ARGS__})
 
 /* ---- XUI: a column of buttons, each with a visual that holds a label ---- */
-static struct obj { wch id[24]; int parent, shown, alive; float x, y; const wch *text; int pressed, made, dressed, wide, high; wch style[24]; } g_obj[120];
+static struct obj { wch id[24]; int parent, shown, alive; float x, y; const wch *text; int pressed, made, dressed, wide, high; wch style[24]; } g_obj[200];
 static int g_obj_n, g_keys_sent, g_scene_root, g_focus;
 static int add(int parent, const wch *id, int visible, float y)
 {
@@ -211,14 +211,21 @@ static u32 fake(int f, const u32 *a)
 	case X_Destroy: g_obj[a[0]].alive = 0; return 0;
 	case X_AddChild: g_obj[a[1]].parent = (int)a[0]; return 0;
 	case X_PropId: 
-		*(u32 *)PTR(2) = wsame(PTR(1), L"Id") ? 7 : wsame(PTR(1), L"Visual") ? 8 : wsame(PTR(1), L"Width") ? 9 : 10;
+		*(u32 *)PTR(2) = wsame(PTR(1), L"Id") ? 7 : wsame(PTR(1), L"Visual") ? 8 : wsame(PTR(1), L"Width") ? 9 : wsame(PTR(1), L"Text") ? 11 : 10;
 		CHECK(*(u32 *)PTR(2) != 10 || wsame(PTR(1), L"Height"));
 		return 0;
 	case X_GetProp:
+		if (a[1] == 11)
+		{
+			((u32 *)PTR(3))[0] = 5;
+			((u32 *)PTR(3))[1] = P(g_obj[a[0]].text);
+			return 0;
+		}
 		CHECK((a[1] == 9 || a[1] == 10) && !a[2]);
 		*(u32 *)PTR(3) = 4;
 		((float *)PTR(3))[1] = (float)(a[1] == 9 ? g_obj[a[0]].wide : g_obj[a[0]].high);
 		return 0;
+	case X_SetFocus: CHECK(g_obj[a[0]].shown); g_focus = (int)a[0]; return 0;
 	case X_HasFocus: return (int)a[0] == g_focus;
 	case X_ValInit: case X_ValFree: return 0;
 	case X_ValString: ((u32 *)PTR(0))[1] = a[1]; return 0;
@@ -510,9 +517,120 @@ static void test_guide(void)
 	CHECK(g_obj[made].y == 465 && wsame(g_obj[made].text, cap));
 	CHECK(lm_on_nav((u32)down, 1, 0, 1) == (u32)made && lm_on_nav((u32)made, 0, 0, 1) == (u32)down);
 	CHECK(lm_on_nav((u32)made, 1, 0, 1) == (u32)top);
-	p.handled = 0;
-	lm_on_message((u32)made, &p);
-	CHECK(p.handled && g_request == 3 && g_two_deep);
+	/* Its modes are a list on the same page. */
+	const int head = add(g_scene_root, L"labelHeading", 1, 40);
+	g_obj[head].text = L"Personal Settings";
+#define PRESS(o) do { const int it = (o); p.handled = 0; lm_on_message((u32)it, &p); CHECK(p.handled && !g_obj[it].pressed); } while (0)
+#define SETTLE() for (int i = 0; i < 16; i++) lm_on_frame()
+#define WORK() (run_task(g_request), g_request = 0)
+#define ROW(i) ((int)slot(i))
+	char row_text[96];
+#define SAYS(i, s) (narrow(g_obj[ROW(i)].text, row_text), !strcmp(row_text, s))
+	put_file("launch.ini", LIVE("Blades_Mode.ini", "; godsend-relive-theme: Blades\r\n"));
+	put_file("launch_ini\\NXE_Mode.ini", INI("; godsend-relive-theme: NXE\r\n"));
+	put_file("launch_ini\\Stock_Mode.ini", INI(""));
+	put_file("ReLive.ini", "[User Interface]\r\nDefault Theme = Blades\r\n");
+	g_request = g_close_guide = g_two_deep = 0;
+	g_keys_sent = 0;
+	put_file("Themes\\Blades\\theme.ini", "x");
+	PRESS(made);
+	CHECK(g_request == TASK_LOAD + 3 && !g_close_guide);
+	lm_on_frame();
+	CHECK(!g_list);
+	WORK();
+	lm_on_frame();
+	CHECK(g_list == (u32)g_scene_root && g_rows == 5 && SAYS(0, "Blades Mode (current)") && SAYS(1, "kids mode") && SAYS(4, "Stock Mode"));
+	CHECK(g_focus == ROW(0) && wsame(g_obj[head].text, cap) && !g_obj[made].shown && !g_obj[down].shown && !g_obj[top].shown);
+	CHECK(g_obj[ROW(0)].y == 330 && g_obj[ROW(4)].y == 510 && g_obj[ROW(4)].shown && !g_obj[ROW(5)].shown);
+	CHECK(lm_on_nav((u32)ROW(0), 0, 0, 1) == (u32)ROW(4) && lm_on_nav((u32)ROW(4), 1, 0, 1) == (u32)ROW(0) && lm_on_nav((u32)ROW(1), 1, 0, 1) == (u32)ROW(2));
+	const int first_row = ROW(0);
+	PRESS(ROW(0)); /* the same press still going */
+	CHECK(!g_request);
+	/* The page showing a row again does not last. */
+	g_obj[down].shown = 1;
+	SETTLE();
+	CHECK(!g_obj[down].shown);
+	/* B brings the page back, and only that. */
+	u16 bkey[4] = {0x5801, 0, 1, 0};
+	lm_on_input(bkey);
+	bkey[2] = 2;
+	lm_on_input(bkey);
+	CHECK(!g_list && !g_keys_sent && g_focus == made && g_obj[made].shown && g_obj[down].shown && g_obj[top].shown && !g_obj[first_row].shown);
+	CHECK(wsame(g_obj[head].text, L"Personal Settings"));
+	lm_on_frame();
+	CHECK(g_obj[made].y == 465);
+	bkey[2] = 1;
+	lm_on_input(bkey); /* the next B is the Guide's */
+	CHECK(g_keys_sent == 1);
+	/* Pick one, then No, then again with Yes. */
+	const int objects = g_obj_n;
+	for (int yes = 0; yes < 2; yes++)
+	{
+		g_reboots = 0;
+		PRESS(made);
+		WORK();
+		SETTLE();
+		CHECK(g_obj_n == objects);
+		PRESS(ROW(yes ? 0 : 2));
+		CHECK(g_request == TASK_APPLY + 3);
+		WORK();
+		CHECK(yes ? is("launch.ini", LIVE("Blades_Mode.ini", "; godsend-relive-theme: Blades\r\n")) : is("launch.ini", LIVE("NXE_Mode.ini", "; godsend-relive-theme: NXE\r\n")));
+		lm_on_frame();
+		CHECK(g_restart && SAYS(0, "Yes") && SAYS(1, "No") && !g_obj[ROW(2)].shown && g_focus == ROW(0));
+		CHECK(wsame(g_obj[head].text, L"Restart now?"));
+		SETTLE();
+		PRESS(ROW(!yes));
+		if (yes)
+			WORK();
+		CHECK(g_reboots == yes && !!g_list == yes);
+	}
+	lm_on_input((u16[4]){0x5801, 0, 1, 0});
+	lm_on_input((u16[4]){0x5801, 0, 2, 0});
+	CHECK(!g_list && wsame(g_obj[head].text, L"Personal Settings"));
+	/* More modes than rows: the list moves. */
+	char extra[40];
+	for (int i = 0; i < 8; i++)
+	{
+		sprintf(extra, "launch_ini\\z%d.ini", i);
+		put_file(extra, INI(""));
+	}
+	PRESS(made);
+	WORK();
+	SETTLE();
+	int o = g_focus;
+	for (int i = 0; i < 12; i++)
+		o = (int)lm_on_nav((u32)o, 1, 0, 1);
+	CHECK(g_rows == 13 && o == ROW(9) && SAYS(9, "z7") && g_first == 3);
+	PRESS(o);
+	CHECK(g_pick == 12);
+	g_request = 0;
+	o = (int)lm_on_nav((u32)o, 1, 0, 1);
+	CHECK(o == ROW(0) && g_first == 0 && SAYS(0, "Blades Mode (current)"));
+	o = (int)lm_on_nav((u32)o, 0, 0, 1);
+	CHECK(o == ROW(9) && g_first == 3);
+	for (int i = 0; i < 12; i++)
+		o = (int)lm_on_nav((u32)o, 0, 0, 1);
+	CHECK(o == ROW(0) && g_first == 0);
+	for (int i = 0; i < 8; i++)
+	{
+		sprintf(extra, "launch_ini\\z%d.ini", i);
+		find(extra)->used = 0;
+	}
+	/* An error leaves the page for a box; so does Kids Mode being set. */
+	g_break_write = 1;
+	SCRIPT(0);
+	g_pick = 1;
+	g_request = TASK_APPLY + 3;
+	WORK();
+	CHECK(g_script_i == 1 && strstr(g_text[0], "Nothing was changed"));
+	put_file("launch.ini", LIVE("kids_mode.ini", ""));
+	lm_on_input((u16[4]){0x5801, 0, 1, 0});
+	lm_on_input((u16[4]){0x5801, 0, 2, 0});
+	SCRIPT(0);
+	PRESS(made);
+	WORK();
+	CHECK(g_script_i == 1 && strstr(g_text[0], "stays locked") && !g_page);
+	g_request = 3;
 	g_two_deep = 0;
 	/* It backs out of a page when the picker cannot open yet. */
 	g_keys_sent = 0;
