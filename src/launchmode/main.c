@@ -360,12 +360,14 @@ static const wch *apply_mode(const char *file, wch *notes, size_t cap)
 
 /* ---- message boxes -------------------------------------------------------------- */
 
-static volatile u32 g_ready, g_request, g_close_guide, g_back, g_two_deep;
+static volatile u32 g_ready, g_request, g_back, g_two_deep;
 /* g_request is the pad + 1, plus one of these. */
 enum { TASK_MENU = 0, TASK_LOAD = 0x100, TASK_APPLY = 0x200, TASK_RESTART = 0x300 };
-/* What the worker has ready for the page in the Blades guide. */
-enum { PAGE_NONE, PAGE_MODES, PAGE_RESTART };
-static volatile u32 g_page, g_pick;
+/* What the worker has ready for the Guide's page to show. */
+enum { PAGE_NONE, PAGE_MODES, PAGE_RESTART, PAGE_CODE };
+static volatile u32 g_page, g_pick, g_deep; /* g_deep: the page is not the Guide's first */
+static u32 g_user; /* the pad that asked */
+static u32 g_code; /* the passcode PAGE_CODE wants */
 static char g_now[68]; /* the mode in launch.ini */
 static u32 g_result[2]; /* the button, or the four 16-bit key codes of a passcode */
 
@@ -440,18 +442,22 @@ static int read_passcode(u32 *code)
 static u32 g_boot_code;
 static int g_boot_found;
 
+static int find_passcode(u32 *code)
+{
+	const int found = read_passcode(code);
+	if (found >= 0)
+		return found;
+	*code = g_boot_code;
+	return g_boot_found;
+}
+
 /* Leaving Kids Mode takes Aurora's passcode, if Aurora has one set. Returns 0
  * to stop. */
 static int unlock(u32 user)
 {
 	const wch *ok = L"OK";
 	u32 code = 0;
-	int found = read_passcode(&code);
-	if (found < 0)
-	{
-		found = g_boot_found;
-		code = g_boot_code;
-	}
+	const int found = find_passcode(&code);
 	if (!found)
 		return 1;
 	if (found < 0)
@@ -590,11 +596,11 @@ static void leave_page(void)
 {
 	g_back = 1;
 	sleep_ms(200);
-	g_two_deep = 1;
+	g_two_deep = g_deep;
 }
 
-/* The Blades guide shows the modes as a list on its own page. Only what does
- * not fit there, such as a passcode or an error, still takes a box. */
+/* The Guide shows the modes as a list on the page the entry is on. Only an
+ * error or a warning still takes a box. */
 static void run_task(u32 want)
 {
 	const u32 user = (want & 0xFF) - 1, task = want & 0xF00;
@@ -620,8 +626,9 @@ static void run_task(u32 want)
 			ini_applied(g_old, n, g_now, sizeof g_now);
 		CALL(K_Free, P(g_old));
 		logs("list opened, modes", (u32)g_mode_count);
-		if (g_mode_count && !ini_is_kids(g_now))
-			g_page = PAGE_MODES;
+		const int locked = ini_is_kids(g_now) ? find_passcode(&g_code) : 0;
+		if (g_mode_count && locked >= 0)
+			g_page = locked ? PAGE_CODE : PAGE_MODES;
 		else
 		{
 			leave_page();
@@ -976,12 +983,13 @@ static xobj make_button(xobj column, xobj like, const wch *id)
 
 /* A column with more rows than fit follows the selected row. The Guide never
  * needs this itself; Proto's extra row and ours do when signed in. */
+#define TAB_HEIGHT 200.0f /* of the Settings tab, in every guide that has one */
 static float g_scroll[4], g_top[4];
 
 static void scroll(int i)
 {
 	const xobj column = g_columns[i], last = end_row(column, 1), ours = our_button(column);
-	const float height = 200; /* of the Settings tab, in every guide that has one */
+	const float height = TAB_HEIGHT;
 	float row = 0, to = g_scroll[i];
 	vec3 pos, at;
 	int guard = 32;
@@ -1014,11 +1022,13 @@ static void scroll(int i)
 	}
 }
 
-/* ---- the list of modes on the Blades guide's page ---- */
+/* ---- the list of modes, on the page the entry is on ---- */
 
-#define SLOTS 10 /* rows that fit between the page's heading and its hints */
+#define SLOTS 10 /* at most; the Settings tab has room for fewer */
 static xobj g_hidden[16];
-static int g_hidden_n, g_first, g_rows, g_restart, g_settle, g_eat_b;
+static int g_hidden_n, g_first, g_rows, g_fit, g_shows, g_settle, g_eat_b, g_away, g_keys;
+static u16 g_typed[4];
+static xobj g_from; /* the column whose entry was pressed */
 static wch g_heading[64], g_row_text[SLOTS][96];
 
 /* Which row of the list an object is, or -1. */
@@ -1059,12 +1069,22 @@ static void fill_rows(void)
 	for (int i = 0; i < SLOTS; i++)
 	{
 		const xobj o = slot(i);
-		const int on = g_first + i < g_rows;
+		const int on = i < g_fit && g_first + i < g_rows;
 		if (!o)
 			continue;
 		text[i][0] = 0;
-		if (on && g_restart)
+		if (on && g_shows == PAGE_RESTART && g_heading[0])
 			wadd(text[i], 96, i ? L"No" : L"Yes");
+		else if (on && g_shows == PAGE_RESTART)
+			wadd(text[i], 96, i ? L"No, later" : L"Yes, restart now");
+		else if (on && g_shows == PAGE_CODE && i)
+			wadd(text[i], 96, g_keys < 0 ? L"Not right. Try again." : L"B to cancel");
+		else if (on && g_shows == PAGE_CODE)
+		{
+			wadd(text[i], 96, L"Passcode:");
+			for (int k = 0; k < 4; k++)
+				wadd(text[i], 96, k < g_keys ? L"  *" : L"  _");
+		}
 		else if (on)
 		{
 			add_mode_name(text[i], 96, g_modes[g_first + i]);
@@ -1102,12 +1122,13 @@ static void hide_rows(void)
 	}
 }
 
-static void close_list(void)
+static void close_list(int focus)
 {
 	const xobj ours = our_button(g_list);
 	for (int i = 0; i < g_hidden_n; i++)
 		show(g_hidden[i], 1);
-	CALL(X_SetFocus, ours);
+	if (focus)
+		CALL(X_SetFocus, ours);
 	for (int i = 0; i < SLOTS; i++)
 	{
 		const xobj o = slot(i);
@@ -1120,7 +1141,8 @@ static void close_list(void)
 
 static int make_slots(xobj column)
 {
-	const xobj off = find_child(column, BLADES_NEIGHBOUR_ID), top = end_row(column, 0), last = end_row(column, 1),
+	const xobj blades = find_child(column, BLADES_NEIGHBOUR_ID),
+		off = blades ? blades : find_child(column, NEIGHBOUR_ID), top = end_row(column, 0), last = end_row(column, 1),
 		ours = our_button(column);
 	wch heading[64];
 	vec3 at, low, mine;
@@ -1128,8 +1150,23 @@ static int make_slots(xobj column)
 		(hr_t)CALL(X_GetPos, last, P(&low)) < 0 || (hr_t)CALL(X_GetPos, ours, P(&mine)) < 0)
 		return 0;
 	const float pitch = mine.y - low.y;
+	if (!(pitch > 4 && pitch < 100 && at.y >= 0))
+		return 0;
+	g_fit = 0;
+	for (float y = at.y + pitch; g_fit < SLOTS && (blades || y <= TAB_HEIGHT); y += pitch)
+		g_fit++;
+	if (g_fit < 2)
+		return 0;
+	/* A scrolled tab goes back to its top. */
+	for (int i = 0; i < 4; i++)
+		if (g_columns[i] == column && g_scroll[i] != 0 && (hr_t)CALL(X_GetPos, column, P(&mine)) >= 0)
+		{
+			mine.y = g_top[i];
+			CALL(X_SetPos, column, P(&mine));
+			g_scroll[i] = 0;
+		}
 	g_list = column;
-	for (int i = 0; i < SLOTS; i++, at.y += pitch)
+	for (int i = 0; i < g_fit; i++, at.y += pitch)
 	{
 		wch id[9] = L"btnMode0";
 		id[7] = (wch)('0' + i);
@@ -1156,32 +1193,56 @@ static int make_slots(xobj column)
 	return 1;
 }
 
-/* Shows what the worker has ready. Returns 0 if the page cannot hold it. */
-static int open_list(xobj column, int restart_page)
+/* Shows one of the pages. Returns 0 if the column cannot hold it. */
+static int open_list(xobj column, int page)
 {
 	int at = 0;
 	if (!g_list && !make_slots(column))
 		return 0;
-	g_restart = restart_page;
-	g_rows = restart_page ? 2 : g_mode_count;
-	g_first = 0;
-	for (int i = 0; !restart_page && i < g_mode_count; i++)
+	g_shows = page;
+	g_rows = page == PAGE_MODES ? g_mode_count : 2;
+	g_first = g_keys = g_away = 0;
+	for (int i = 0; page == PAGE_MODES && i < g_mode_count; i++)
 		if (same(g_modes[i], g_now))
 			at = i;
-	if (at >= SLOTS)
-		g_first = at - SLOTS + 1;
+	if (at >= g_fit)
+		g_first = at - g_fit + 1;
 	fill_rows();
-	set_heading(restart_page ? L"Restart now?" : CAPTION);
+	set_heading(page == PAGE_RESTART ? L"Restart now?" : CAPTION);
 	CALL(X_SetFocus, slot(at - g_first));
 	hide_rows();
 	g_settle = 15; /* frames, so one press is not taken twice */
 	return 1;
 }
 
+/* Takes the keys of the passcode page. The console's own passcode screen has
+ * the same ones: X, Y, the bumpers, the triggers and the D-pad. */
+static void type_key(const u16 *key)
+{
+	const u32 code = key[0];
+	if (!(key[2] & 1) || key[2] & 4 || !((code >= 0x5802 && code <= 0x5807) || (code >= 0x5810 && code <= 0x5813)))
+		return;
+	if (g_keys < 0)
+		g_keys = 0;
+	g_typed[g_keys++] = (u16)code;
+	if (g_keys == 4)
+	{
+		const int right = passcode_matches(g_code, g_typed);
+		memset(g_typed, 0, sizeof g_typed);
+		if (right)
+		{
+			open_list(g_list, PAGE_MODES);
+			return;
+		}
+		g_keys = -1;
+	}
+	fill_rows();
+}
+
 /* Up and down in the list; it wraps, and moves on when there are more rows. */
 static xobj list_nav(int i, u32 down)
 {
-	const int seen = g_rows < SLOTS ? g_rows : SLOTS;
+	const int seen = g_rows < g_fit ? g_rows : g_fit;
 	if (i < 0)
 		return slot(0);
 	int to = i + (down ? 1 : -1), first = g_first;
@@ -1206,15 +1267,15 @@ static xobj list_nav(int i, u32 down)
 
 static void press_row(int i, u32 user)
 {
-	if (g_settle || g_request || g_page || g_first + i >= g_rows)
+	if (g_settle || g_request || g_page || g_shows == PAGE_CODE || g_first + i >= g_rows)
 		return;
-	if (g_restart && i)
+	if (g_shows == PAGE_RESTART && i)
 	{
-		close_list();
+		close_list(1);
 		return;
 	}
 	g_pick = (u32)(g_first + i);
-	g_request = 1 + (user < 4 ? user : 0) + (g_restart ? TASK_RESTART : TASK_APPLY);
+	g_request = 1 + (user < 4 ? user : 0) + (g_shows == PAGE_RESTART ? TASK_RESTART : TASK_APPLY);
 }
 
 u32 lm_on_scene(const wch *base, const wch *path, void *init, xobj *scene)
@@ -1302,12 +1363,14 @@ u32 lm_on_message(xobj o, xmsg *m)
 	if (m->kind == XM_PRESS)
 	{
 		const u32 user = ((u8 *)m->data)[4];
-		const int blades = find_child(parent_of(o), BLADES_NEIGHBOUR_ID) != 0;
 		m->handled = 1;
-		if (blades && (g_request || g_page))
+		if (g_request || g_page || g_list)
 			return 0; /* already on it */
-		g_request = 1 + (user < 4 ? user : 0) + (blades ? TASK_LOAD : TASK_MENU);
-		g_close_guide = !blades;
+		/* Personal Settings is a page below the Blades guide's first one. */
+		g_from = parent_of(o);
+		g_deep = find_child(g_from, BLADES_NEIGHBOUR_ID) != 0;
+		g_user = user < 4 ? user : 0;
+		g_request = 1 + g_user + TASK_LOAD;
 		return 0; /* the hidden button's own action never runs */
 	}
 	if (m->kind == XM_SHOW && !g_list)
@@ -1334,36 +1397,49 @@ static void press_back(u32 user)
 
 u32 lm_on_input(u16 *key)
 {
+	const int open = g_ready && key && g_list && CALL(X_IsValid, g_list);
 	/* B in the list goes back to the page's own rows. */
-	if (g_ready && key && key[0] == 0x5801 && (g_eat_b || (g_list && CALL(X_IsValid, g_list))))
+	if (g_ready && key && key[0] == 0x5801 && (g_eat_b || open))
 	{
 		if (key[2] & 1 && !g_eat_b && !g_request)
-			close_list();
+			close_list(1);
 		g_eat_b = !(key[2] & 2);
+		return 0;
+	}
+	/* Letting go of A still counts: it was pressed on the entry. */
+	if (open && g_shows == PAGE_CODE && !(key[0] == 0x5800 && key[2] & 2))
+	{
+		type_key(key);
 		return 0;
 	}
 	ENTER(2);
 	const u32 r = CALLP(g_real_input, P(key));
 	LEAVE(2);
-	if (g_close_guide && key)
-	{
-		g_close_guide = 0;
-		press_back(key[3] >> 8);
-	}
 	return r;
 }
 
-/* The worker is done: show its list, if the page is still there. */
+/* The worker is done: show its page, if the Guide is still there. */
 static void show_page(void)
 {
-	const int restart_page = g_page == PAGE_RESTART;
-	xobj column = 0;
-	for (int i = 0; i < 4; i++)
-		if (g_columns[i] && CALL(X_IsValid, g_columns[i]) && find_child(g_columns[i], BLADES_NEIGHBOUR_ID))
-			column = g_columns[i];
+	const int page = (int)g_page;
 	g_page = PAGE_NONE;
-	if (column && !open_list(column, restart_page))
-		logs("no list on this page", column);
+	if (!g_from || !CALL(X_IsValid, g_from) || open_list(g_from, page))
+		return;
+	/* No room for a list here: message boxes, with the Guide closed. */
+	logs("no list on this page", g_from);
+	if (page == PAGE_RESTART)
+		return;
+	g_two_deep = g_deep;
+	g_request = 1 + g_user;
+	press_back(g_user);
+}
+
+/* Leaving for another tab puts the page back as it was. */
+static void watch_focus(void)
+{
+	g_away = CALL(X_HasFocus, g_list) ? 0 : g_away + 1;
+	if (g_away > 10 && !g_request && !g_page)
+		close_list(0);
 }
 
 u32 lm_on_frame(void)
@@ -1386,8 +1462,10 @@ u32 lm_on_frame(void)
 		g_list = 0;
 	if (g_settle)
 		g_settle--;
-	if (g_page)
+	if (g_page && !g_request)
 		show_page();
+	if (g_list)
+		watch_focus();
 	for (int i = 0; i < 4; i++)
 	{
 		if (!g_columns[i])

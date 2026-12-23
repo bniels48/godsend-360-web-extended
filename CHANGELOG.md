@@ -13,13 +13,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - LaunchMode, a console plugin (`src/launchmode/`) that adds "Launch Mode" to
   the Settings tab of the Xbox Guide. It lists the profiles in
   `Hdd:\launch_ini\`, applies one the same way the launch.ini manager does, and
-  offers to restart (Yes is the default). Leaving a profile whose name starts
-  with "Kids" takes Aurora's parental-control passcode, if one is set. In
-  ReLive's NXE theme it also puts Turn Off Console, which that theme loses, back
-  in the list.
+  offers to restart (Yes is the default). The modes, the restart question and the
+  passcode are shown as a list on the same page; B goes back. Leaving a profile
+  whose name starts with "Kids" takes Aurora's parental-control passcode, if one
+  is set. In ReLive's NXE theme it also puts Turn Off Console, which that theme
+  loses, back in the list.
 - LaunchMode in ReLive's Blades theme, which has no Settings tab: the entry is on
-  the Personal Settings page, under Shut Down. It turns that page into a list of
-  all the modes, and asks there whether to restart; B goes back.
+  the Personal Settings page, under Shut Down.
 - LaunchMode next to Proto: Proto's own entry stays at the top of the tab, and
   the tab scrolls when it holds more rows than fit.
 - Applying a profile keeps the plugin in a free plugin slot when

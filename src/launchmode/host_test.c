@@ -66,7 +66,7 @@ static void script(int n, const int *v)
 #define SCRIPT(...) script(sizeof((int[]){__VA_ARGS__}) / sizeof(int), (int[]){__VA_ARGS__})
 
 /* ---- XUI: a column of buttons, each with a visual that holds a label ---- */
-static struct obj { wch id[24]; int parent, shown, alive; float x, y; const wch *text; int pressed, made, dressed, wide, high; wch style[24]; } g_obj[200];
+static struct obj { wch id[24]; int parent, shown, alive; float x, y; const wch *text; int pressed, made, dressed, wide, high; wch style[24]; } g_obj[300];
 static int g_obj_n, g_keys_sent, g_scene_root, g_focus;
 static int add(int parent, const wch *id, int visible, float y)
 {
@@ -230,7 +230,11 @@ static u32 fake(int f, const u32 *a)
 		((float *)PTR(3))[1] = (float)(a[1] == 9 ? g_obj[a[0]].wide : g_obj[a[0]].high);
 		return 0;
 	case X_SetFocus: CHECK(g_obj[a[0]].shown); g_focus = (int)a[0]; return 0;
-	case X_HasFocus: return (int)a[0] == g_focus;
+	case X_HasFocus: /* it, or anything inside it */
+		for (int i = g_focus; i; i = g_obj[i].parent)
+			if (i == (int)a[0])
+				return 1;
+		return 0;
 	case X_ValInit: case X_ValFree: return 0;
 	case X_ValString: ((u32 *)PTR(0))[1] = a[1]; return 0;
 	case X_SetProp:
@@ -473,15 +477,16 @@ static void test_guide(void)
 	u8 press[12] = {0, 0, 0, 1, 2};
 	xmsg p = {20, XM_PRESS, 0, 12, press};
 	lm_on_message((u32)ours, &p);
-	CHECK(p.handled && !g_obj[ours].pressed && g_request == 3 && g_close_guide);
+	CHECK(p.handled && !g_obj[ours].pressed && g_request == TASK_LOAD + 3 && !g_deep && g_from == (u32)g_scene_root);
+	g_request = 0;
 	p.handled = 0;
 	lm_on_message((u32)off, &p);
 	CHECK(!p.handled && g_obj[off].pressed == 1);
 	u16 key[4] = {0x5800, 0, 2, 0};
 	lm_on_input(key);
-	CHECK(g_keys_sent == 3 && !g_close_guide);
+	CHECK(g_keys_sent == 1);
 	lm_on_input(key);
-	CHECK(g_keys_sent == 4);
+	CHECK(g_keys_sent == 2);
 
 	/* A row the Guide threw off screen comes back, with ours below it. */
 	g_obj[off].y = 1.7e35f;
@@ -536,11 +541,11 @@ static void test_guide(void)
 	put_file("launch_ini\\NXE_Mode.ini", INI("; godsend-relive-theme: NXE\r\n"));
 	put_file("launch_ini\\Stock_Mode.ini", INI(""));
 	put_file("ReLive.ini", "[User Interface]\r\nDefault Theme = Blades\r\n");
-	g_request = g_close_guide = g_two_deep = 0;
+	g_request = g_two_deep = 0;
 	g_keys_sent = 0;
 	put_file("Themes\\Blades\\theme.ini", "x");
 	PRESS(made);
-	CHECK(g_request == TASK_LOAD + 3 && !g_close_guide);
+	CHECK(g_request == TASK_LOAD + 3 && g_deep);
 	lm_on_frame();
 	CHECK(!g_list);
 	WORK();
@@ -586,7 +591,7 @@ static void test_guide(void)
 		WORK();
 		CHECK(yes ? is("launch.ini", LIVE("Blades_Mode.ini", "; godsend-relive-theme: Blades\r\n")) : is("launch.ini", LIVE("NXE_Mode.ini", "; godsend-relive-theme: NXE\r\n")));
 		lm_on_frame();
-		CHECK(g_restart && SAYS(0, "Yes") && SAYS(1, "No") && !g_obj[ROW(2)].shown && g_focus == ROW(0));
+		CHECK(g_shows == PAGE_RESTART && SAYS(0, "Yes") && SAYS(1, "No") && !g_obj[ROW(2)].shown && g_focus == ROW(0));
 		CHECK(wsame(g_obj[head].text, L"Restart now?"));
 		SETTLE();
 		PRESS(ROW(!yes));
@@ -680,7 +685,7 @@ static void test_guide(void)
 	lm_on_message((u32)proto, &p);
 	CHECK(!p.handled && g_obj[proto].pressed == 1 && !g_request);
 	lm_on_message((u32)mine, &p);
-	CHECK(p.handled && g_request == 3 && !g_two_deep);
+	CHECK(p.handled && g_request == TASK_LOAD + 3 && !g_deep);
 	g_request = 0;
 	CHECK(lm_on_nav((u32)row[6], 1, 0, 1) == (u32)mine && lm_on_nav((u32)mine, 0, 0, 1) == (u32)row[6]);
 	CHECK(lm_on_nav((u32)mine, 1, 0, 1) == (u32)proto);
@@ -695,6 +700,76 @@ static void test_guide(void)
 		if (g_obj[g_scene_root].y != (float)walk[i][1])
 			printf("  step %d at %g\n", i, g_obj[g_scene_root].y);
 	}
+	/* The list on a Settings tab: seven rows fit, and the tab is at its top. */
+	put_file("launch.ini", LIVE("Proto_Mode.ini", ""));
+	PRESS(mine);
+	WORK();
+	SETTLE();
+	CHECK(g_list && g_fit == 7 && g_rows == 5 && g_obj[g_scene_root].y == 1 && SAYS(3, "Proto Mode (current)") && g_focus == ROW(3));
+	CHECK(g_obj[ROW(0)].y == 0 && g_obj[ROW(4)].y == 112 && !g_obj[proto].shown && !g_obj[mine].shown && !g_obj[row[0]].shown);
+	PRESS(ROW(4));
+	WORK();
+	SETTLE();
+	CHECK(SAYS(0, "Yes, restart now") && SAYS(1, "No, later") && is("launch.ini", LIVE("Stock_Mode.ini", "")));
+	PRESS(ROW(1));
+	SETTLE();
+	CHECK(!g_list && g_obj[proto].shown && g_obj[mine].shown && g_focus == mine && g_obj[g_scene_root].y == -51);
+	/* Moving to another tab puts the rows back and leaves the focus alone. */
+	PRESS(mine);
+	WORK();
+	SETTLE();
+	g_focus = 1;
+	SETTLE();
+	CHECK(!g_list && g_obj[proto].shown && g_focus == 1);
+	/* Kids Mode: the passcode is typed on the page. */
+	struct file *db = put_file("Aurora_USB\\Data\\Databases\\settings.db", "");
+	FILE *in = fopen(g_db, "rb");
+	db->n = fread(db->data, 1, sizeof db->data, in);
+	fclose(in);
+	put_file("launch.ini", LIVE("kids_mode.ini", ""));
+	g_focus = mine;
+#define KEY(k) lm_on_input((u16[4]){k, 0, 1, 0}), lm_on_input((u16[4]){k, 0, 2, 0})
+	PRESS(mine);
+	WORK();
+	SETTLE();
+	g_keys_sent = 0;
+	CHECK(g_shows == PAGE_CODE && SAYS(0, "Passcode:  _  _  _  _") && SAYS(1, "B to cancel") && !g_obj[ROW(2)].shown);
+	PRESS(ROW(0));
+	CHECK(!g_request);
+	KEY(0x5802);
+	lm_on_input((u16[4]){0x5802, 0, 5, 0}); /* held down */
+	KEY(0x5820); /* the stick */
+	CHECK(SAYS(0, "Passcode:  *  _  _  _"));
+	KEY(0x5807), KEY(0x5810), KEY(0x5812);
+	CHECK(g_shows == PAGE_CODE && SAYS(1, "Not right. Try again.") && SAYS(0, "Passcode:  _  _  _  _"));
+	KEY(0x5802), KEY(0x5807), KEY(0x5810);
+	CHECK(g_shows == PAGE_CODE && SAYS(0, "Passcode:  *  *  *  _"));
+	KEY(0x5813);
+	CHECK(g_shows == PAGE_MODES && SAYS(1, "kids mode (current)") && g_keys_sent == 1); /* the last release */
+	g_keys_sent = 0;
+	KEY(0x5801);
+	CHECK(!g_list && !g_keys_sent);
+	/* It asks again every time, and B leaves it locked. */
+	PRESS(mine);
+	WORK();
+	SETTLE();
+	CHECK(g_shows == PAGE_CODE);
+	KEY(0x5801);
+	CHECK(!g_list && g_focus == mine && is("launch.ini", LIVE("kids_mode.ini", "")));
+	/* No room for a list: boxes, after closing the Guide. */
+	for (int i = 0; i < 7; i++)
+		g_obj[row[i]].shown = i == 6;
+	g_obj[proto].shown = 0;
+	PRESS(mine);
+	run_task(g_request);
+	lm_on_frame();
+	CHECK(g_page && !g_list); /* not before the worker is done */
+	g_request = 0;
+	g_obj[row[6]].y = 190;
+	g_obj[mine].y = 218;
+	show_page();
+	CHECK(!g_list && g_request == TASK_MENU + 3 && g_keys_sent == 2);
+	g_request = g_two_deep = 0;
 	for (int i = 1; i <= g_obj_n; i++)
 		g_obj[i].alive = 0;
 	lm_on_frame();
