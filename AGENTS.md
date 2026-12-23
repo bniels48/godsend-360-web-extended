@@ -5,6 +5,7 @@ GODsend-360 is a local-network game management system for Xbox 360 consoles runn
 - **Go backend (`src/server/`)**: HTTP server running on a PC, talking to Internet Archive and the local filesystem, converting ISOs to GOD / content packages, and coordinating queue state.
 - **Electron desktop app (`src/electron-app/`)**: Windows tray UI that manages the backend process, exposes configuration (transfer folder, IA auth), and ships an installer.
 - **Aurora Lua scripts (`aurora-scripts/`)**: Script bundle running inside Aurora on the Xbox, providing the in-dashboard UI to browse libraries, trigger jobs, and monitor/perform installs.
+- **Guide plugin (`src/launchmode/`)**: DashLaunch plugin in C that adds Launch Mode to the Xbox Guide. `ini.c` is the console twin of `services/launchini`; both must write the same bytes (`menuplugin_test.go` fuzzes them against each other). Run `src/launchmode/test.sh` after changes.
 
 High-level data flow:
 

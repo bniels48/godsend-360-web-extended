@@ -7,6 +7,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.18.0] - 2026-12-22
+
+### Added
+- LaunchMode, a console plugin (`src/launchmode/`) that adds "Launch Mode" to
+  the Settings tab of the Xbox Guide. It lists the profiles in
+  `Hdd:\launch_ini\`, applies one the same way the launch.ini manager does, and
+  offers to restart (Yes is the default). Leaving a profile whose name starts
+  with "Kids" takes Aurora's parental-control passcode, if one is set.
+- Applying a profile keeps the plugin in a free plugin slot when
+  `Hdd:\LaunchMode.xex` is on the console, and warns if all five are taken.
+
+---
+
 ## [2.17.0] - 2026-12-08
 
 ### Added

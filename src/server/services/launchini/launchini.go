@@ -37,7 +37,11 @@ const (
 	Backup    = "/Hdd1/launch.ini.bak"
 	ReLiveINI = "/Hdd1/ReLive.ini"
 	ThemesDir = "/Hdd1/Themes"
+	// MenuPlugin is the Guide's Launch Mode menu (src/launchmode).
+	MenuPlugin = "/Hdd1/LaunchMode.xex"
 )
+
+const menuPluginPath = `Hdd:\LaunchMode.xex`
 
 // MaxSize bounds a profile. The stock launch.ini is about 13 KB.
 const MaxSize = 256 << 10
@@ -58,6 +62,7 @@ var (
 	markerRe = regexp.MustCompile(`(?im)^\x{FEFF}?;[ \t]*godsend-profile:[ \t]*(.*?)[ \t]*\r?$`)
 	themeRe  = regexp.MustCompile(`(?im)^;[ \t]*godsend-relive-theme:[ \t]*([A-Za-z0-9_.-]+)[ \t]*\r?$`)
 	reliveRe = regexp.MustCompile(`(?im)^(Default Theme[ \t]*=[ \t]*)(.*?)(\r?)$`)
+	pluginRe = regexp.MustCompile(`(?im)^plugin([1-5])[ \t]*=[ \t]*(.*?)[ \t]*(\r?)$`)
 	bom      = []byte{0xEF, 0xBB, 0xBF}
 )
 
@@ -145,6 +150,28 @@ func AppliedName(data []byte) string {
 		return ""
 	}
 	return string(m[1])
+}
+
+// KeepMenuPlugin makes sure launch.ini bytes load the Guide's Launch Mode
+// menu, so a mode built without it does not lose the way back. It fills the
+// highest empty plugin slot. ok is false when every slot is taken.
+// src/launchmode/ini.c does the same on the console.
+func KeepMenuPlugin(data []byte) (out []byte, ok bool) {
+	slot, at, end := byte(0), 0, 0
+	for _, m := range pluginRe.FindAllSubmatchIndex(data, -1) {
+		value := strings.ToLower(string(data[m[4]:m[5]]))
+		if value == "launchmode.xex" || strings.HasSuffix(value, `\launchmode.xex`) {
+			return data, true
+		}
+		if n := data[m[2]]; value == "" && n > slot {
+			slot, at, end = n, m[0], m[6]
+		}
+	}
+	if slot == 0 {
+		return data, false
+	}
+	line := "plugin" + string(slot) + " = " + menuPluginPath
+	return append(append(append([]byte{}, data[:at]...), line...), data[end:]...), true
 }
 
 // ReLiveTheme returns the theme a profile asks for, if any.
@@ -329,13 +356,24 @@ func (s *Service) Apply(ip, name string) (ApplyResult, error) {
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	var warnings []string
+	if installed, err := exists(fs, MenuPlugin); err != nil {
+		return ApplyResult{}, err
+	} else if installed {
+		var ok bool
+		if data, ok = KeepMenuPlugin(data); !ok {
+			warnings = append(warnings, "all five plugin slots are in use, so the Guide's Launch Mode menu will be missing in this mode")
+		}
+	}
 	if err := replaceLive(fs, data); err != nil {
 		return ApplyResult{}, err
 	}
-	res := ApplyResult{Applied: name}
+	res := ApplyResult{Applied: name, Warnings: warnings}
 	if theme := ReLiveTheme(data); theme != "" {
+		var more []string
 		res.Theme = theme
-		res.ThemeChanged, res.Warnings = setTheme(fs, theme)
+		res.ThemeChanged, more = setTheme(fs, theme)
+		res.Warnings = append(res.Warnings, more...)
 	}
 	return res, nil
 }

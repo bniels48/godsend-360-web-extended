@@ -1,0 +1,6 @@
+# xex-link manifest. A DLL without the TITLE flag is a system module, which is
+# what DashLaunch loads. The address only has to be free: other plugins and
+# system modules seen on a console sit between 0x90000000 and 0x92000000.
+load_address = 0x9b200000
+module_flags = ["DLL"]
+version = "1.0.0.0"

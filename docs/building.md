@@ -24,6 +24,22 @@ On Linux, `scripts/godsend-deploy.sh` does all of this, runs the tests,
 installs a systemd service and rolls back on failure. See
 [headless-setup.md](headless-setup.md).
 
+## The Launch Mode plugin
+
+`src/launchmode/` is a DashLaunch plugin in C. It builds on Linux without
+Microsoft's SDK: clang and lld 18 or newer make an ELF, and `xex-link` from
+[Xenon Forge](https://github.com/landaire/xenon-forge) packs it.
+
+```bash
+src/launchmode/test.sh                                      # x86-64 Linux
+XEX_LINK=/path/to/xex-link src/launchmode/build.sh          # build/LaunchMode.xex
+```
+
+Copy `LaunchMode.xex` to `Hdd:\`, set a free slot in launch.ini, for example
+`plugin5 = Hdd:\LaunchMode.xex`, and restart. It is made for dashboard 17559.
+It writes `Hdd:\LaunchMode.log` at start and on each use. If it misbehaves,
+clear that slot in launch.ini or delete the file.
+
 ## Tests and checks
 
 ```bash

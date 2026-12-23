@@ -1,0 +1,886 @@
+/*
+ * LaunchMode: a DashLaunch plugin that adds "Launch Mode" to the Settings tab
+ * of the Xbox Guide. It lists the launch.ini profiles in Hdd:\launch_ini (the
+ * ones GODsend's launch.ini manager edits), applies the chosen one exactly as
+ * GODsend does, and offers to restart the console.
+ *
+ * The Settings tab already contains a button retail consoles keep hidden,
+ * btnXamShutdown. The plugin shows it one row below the last button, gives it
+ * its own caption and handles its press. Nothing the user can see is replaced.
+ * Function ordinals and layouts were checked on dashboard 17559.
+ */
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+#include "ini.h"
+#include "passcode.h"
+
+typedef uint32_t u32;
+typedef uint16_t u16;
+typedef uint8_t u8;
+typedef unsigned short wch;
+typedef int32_t hr_t;
+typedef u32 xobj; /* an XUI object handle */
+
+#define ROOT "\\Device\\Harddisk0\\Partition1\\"
+#define BUTTON_ID L"btnXamShutdown"
+#define NEIGHBOUR_ID L"btnShutdown"
+#define LABEL_ID L"text_Label"
+#define CAPTION L"Launch Mode"
+
+extern u32 lm_call(void *fn, const u32 *args, int count);
+extern int XexGetModuleHandle(const char *name, u32 *handle);
+extern int XexGetProcedureAddress(u32 handle, u32 ordinal, void **address);
+extern void lm_thread_entry(void);
+extern void lm_hook_scene(void), lm_hook_message(void), lm_hook_text(void), lm_hook_input(void), lm_hook_frame(void);
+extern u32 lm_trampolines[5][32];
+
+/* ---- console functions ----------------------------------------------------- */
+
+enum
+{
+	/* xboxkrnl.exe */
+	K_ExCreateThread, K_ExTerminateThread, K_HalReturnToFirmware, K_KeDelay, K_NtClose, K_NtCreateFile,
+	K_NtFlush, K_NtQueryDir, K_NtRead, K_NtWrite, K_COUNT,
+	/* xam.xex */
+	X_FirstChild = K_COUNT, X_GetId, X_Next, X_Parent, X_Input, X_Scene, X_Message, X_SetText, X_Frame,
+	X_IsValid, X_SetPos, X_GetPos, X_MsgBox, X_TickCount, F_COUNT
+};
+static const u16 g_ordinals[F_COUNT] = {
+	0x00D, 0x019, 0x028, 0x05A, 0x0CF, 0x0D2, 0x0DB, 0x0E4, 0x0F0, 0x0FF,
+	0x32B, 0x32E, 0x330, 0x331, 0x349, 0x357, 0x35F, 0x363, 0x365, 0x368, 0x3B1, 0x3DF, 0x2CA, 0x415,
+};
+static void *g_fn[F_COUNT];
+
+#define ARGC_(a, b, c, d, e, f, g, h, i, n, ...) n
+#define ARGC(...) ARGC_(__VA_ARGS__, 9, 8, 7, 6, 5, 4, 3, 2, 1)
+#define CALLP(fn, ...) lm_call(fn, (const u32[10]){__VA_ARGS__}, ARGC(__VA_ARGS__))
+#define CALL(id, ...) CALLP(g_fn[id], __VA_ARGS__)
+#define P(p) ((u32)(uintptr_t)(p))
+
+static int resolve(const char *module, int from, int to)
+{
+	u32 h = 0;
+	if (XexGetModuleHandle(module, &h) < 0 || !h)
+		return 0;
+	for (int i = from; i < to; i++)
+		if (XexGetProcedureAddress(h, g_ordinals[i], &g_fn[i]) < 0 || !g_fn[i])
+			return 0;
+	return 1;
+}
+
+static void sleep_ms(u32 ms)
+{
+	int64_t t = -(int64_t)ms * 10000;
+	CALL(K_KeDelay, 0, 0, P(&t));
+}
+
+/* ---- small text helpers ---------------------------------------------------- */
+
+static size_t wlen(const wch *s)
+{
+	size_t n = 0;
+	while (s[n])
+		n++;
+	return n;
+}
+
+static int wsame(const wch *a, const wch *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	return *a == *b;
+}
+
+/* Appends UTF-16 or ASCII text, always terminated. */
+static void wadd(wch *d, size_t cap, const wch *s)
+{
+	size_t n = wlen(d);
+	while (*s && n + 1 < cap)
+		d[n++] = *s++;
+	d[n] = 0;
+}
+
+static void wadda(wch *d, size_t cap, const char *s)
+{
+	size_t n = wlen(d);
+	while (*s && n + 1 < cap)
+		d[n++] = (u8)*s++;
+	d[n] = 0;
+}
+
+static void waddn(wch *d, size_t cap, u32 v)
+{
+	char b[12];
+	int i = 11;
+	b[i] = 0;
+	do
+		b[--i] = (char)('0' + v % 10);
+	while (v /= 10);
+	wadda(d, cap, b + i);
+}
+
+/* "Kids_Mode.ini" as people read it: "Kids Mode". */
+static void add_mode_name(wch *d, size_t cap, const char *file)
+{
+	char t[72];
+	size_t n = strlen(file);
+	if (n > 4 && file[n - 4] == '.')
+		n -= 4;
+	if (n > 70)
+		n = 70;
+	for (size_t i = 0; i < n; i++)
+		t[i] = file[i] == '_' ? ' ' : file[i];
+	t[n] = 0;
+	wadda(d, cap, t);
+}
+
+/* ---- log: Hdd:\LaunchMode.log, rewritten by the worker only --------------- */
+
+static char g_log[4096];
+static volatile u32 g_log_len, g_log_saved;
+
+static void logs(const char *what, u32 v)
+{
+	char line[96];
+	size_t n = strlen(what);
+	if (n > 80)
+		n = 80;
+	memcpy(line, what, n);
+	line[n++] = ' ';
+	for (int i = 28; i >= 0; i -= 4)
+		line[n++] = "0123456789ABCDEF"[(v >> i) & 15];
+	line[n++] = '\r';
+	line[n++] = '\n';
+	const u32 at = g_log_len;
+	if (at + n > sizeof g_log)
+		return;
+	memcpy(g_log + at, line, n);
+	g_log_len = at + (u32)n;
+}
+
+/* ---- files, by device path so no drive letter is needed -------------------- */
+
+typedef struct { u16 len, max; char *buf; } kstr;
+typedef struct { u32 root; kstr *name; u32 attributes; } kattr;
+
+enum { OPEN_READ, OPEN_DIR, OPEN_WRITE };
+
+static u32 g_open_status;
+
+static u32 file_open(const char *path, int how)
+{
+	char full[160];
+	const size_t r = strlen(ROOT), n = strlen(path);
+	if (r + n >= sizeof full)
+		return 0;
+	memcpy(full, ROOT, r);
+	memcpy(full + r, path, n + 1);
+	kstr name = {(u16)(r + n), (u16)(r + n + 1), full};
+	kattr oa = {0, &name, 0x40}; /* case-insensitive */
+	u32 iosb[2] = {0, 0}, h = 0;
+	const u32 access = how == OPEN_WRITE ? 0x40100080 : how == OPEN_DIR ? 0x00100001 : 0x80100080;
+	/* share read; overwrite-or-create for writing; synchronous I/O */
+	const int st = (int)CALL(K_NtCreateFile, P(&h), access, P(&oa), P(iosb), 0, 0x80, how == OPEN_WRITE ? 0 : 3,
+		how == OPEN_WRITE ? 5 : 1, how == OPEN_DIR ? 0x21 : 0x60);
+	g_open_status = (u32)st;
+	return st < 0 ? 0 : h;
+}
+
+static void file_close(u32 h) { CALL(K_NtClose, h); }
+
+/* Reads a whole file. Returns 1, 0 if it is missing, -1 on error or if too big. */
+static int file_read(const char *path, char *buf, size_t cap, size_t *len)
+{
+	const u32 h = file_open(path, OPEN_READ);
+	size_t got = 0;
+	int ok = 1;
+	*len = 0;
+	if (!h)
+		return 0;
+	for (;;)
+	{
+		u32 iosb[2] = {0, 0};
+		int64_t at = (int64_t)got;
+		if (got == cap)
+		{
+			ok = -1;
+			break;
+		}
+		const u32 st = CALL(K_NtRead, h, 0, 0, 0, P(iosb), P(buf + got), (u32)(cap - got), P(&at));
+		if (st == 0xC0000011) /* end of file */
+			break;
+		if ((int)st < 0)
+		{
+			ok = -1;
+			break;
+		}
+		if (!iosb[1])
+			break;
+		got += iosb[1];
+	}
+	file_close(h);
+	*len = got;
+	return ok;
+}
+
+static int file_write(const char *path, const char *buf, size_t len)
+{
+	const u32 h = file_open(path, OPEN_WRITE);
+	u32 iosb[2] = {0, 0};
+	int64_t at = 0;
+	if (!h)
+		return 0;
+	int st = (int)CALL(K_NtWrite, h, 0, 0, 0, P(iosb), P(buf), (u32)len, P(&at));
+	const int ok = st >= 0 && iosb[1] == len;
+	st = (int)CALL(K_NtFlush, h, P(iosb));
+	file_close(h);
+	return ok && st >= 0;
+}
+
+/* ---- modes ------------------------------------------------------------------- */
+
+#define FILE_MAX 0xC000 /* a stock launch.ini is 13 KB */
+#define MODES_MAX 32
+static char g_modes[MODES_MAX][68];
+static int g_mode_count;
+static char g_old[FILE_MAX], g_new[FILE_MAX], g_check[FILE_MAX];
+
+static int name_after(const char *a, const char *b)
+{
+	for (;; a++, b++)
+	{
+		const int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
+		if (x != y || !x)
+			return x > y;
+	}
+}
+
+static void list_modes(void)
+{
+	static u32 info[128];
+	g_mode_count = 0;
+	const u32 h = file_open("launch_ini", OPEN_DIR);
+	if (!h)
+		return;
+	for (int first = 1; g_mode_count < MODES_MAX; first = 0)
+	{
+		u32 iosb[2] = {0, 0};
+		if ((int)CALL(K_NtQueryDir, h, 0, 0, 0, P(iosb), P(info), sizeof info, 0, (u32)first) < 0)
+			break;
+		const u32 n = info[15]; /* FileNameLength; the name follows at 0x40 */
+		if (info[14] & 0x10 || !n || n >= sizeof g_modes[0])
+			continue;
+		char name[68];
+		memcpy(name, &info[16], n);
+		name[n] = 0;
+		if (!ini_valid_name(name))
+			continue;
+		int i = g_mode_count++;
+		for (; i > 0 && name_after(g_modes[i - 1], name); i--)
+			memcpy(g_modes[i], g_modes[i - 1], sizeof name);
+		memcpy(g_modes[i], name, n + 1);
+	}
+	file_close(h);
+}
+
+static int write_checked(const char *path, const char *data, size_t n)
+{
+	size_t back = 0;
+	return file_write(path, data, n) && file_read(path, g_check, sizeof g_check, &back) == 1 && back == n &&
+		!memcmp(g_check, data, n);
+}
+
+/* Returns NULL when applied (notes may then hold a warning), else the reason. */
+static const wch *apply_mode(const char *file, wch *notes, size_t cap)
+{
+	char path[96] = "launch_ini\\", theme[64];
+	size_t raw = 0, n, old = 0;
+	strcpy(path + 11, file);
+	/* g_old holds the profile first, then the current launch.ini. */
+	if (file_read(path, g_old, sizeof g_old, &raw) != 1)
+		return L"That mode could not be read.";
+	n = ini_normalize(g_old, raw, file, g_new, sizeof g_new);
+	if (!n)
+		return L"That mode is not a usable launch.ini.";
+	ini_theme(g_new, n, theme, sizeof theme);
+	if (ini_keep_plugin(g_new, &n, sizeof g_new) < 0)
+		wadd(notes, cap, L"\n\nAll five plugin slots are in use, so this menu will be missing in that mode.");
+	const int had = file_read("launch.ini", g_old, sizeof g_old, &old);
+	if (had < 0)
+		return L"The current launch.ini could not be read.";
+	if (had && !write_checked("launch.ini.bak", g_old, old))
+		return L"The current launch.ini could not be backed up. Nothing was changed.";
+	if (!write_checked("launch.ini", g_new, n))
+	{
+		if (had && write_checked("launch.ini", g_old, old))
+			return L"The new launch.ini could not be written. The old one was put back.";
+		return L"launch.ini could not be written. Restore launch.ini.bak before restarting.";
+	}
+	if (theme[0])
+	{
+		char dir[80] = "Themes\\";
+		strcpy(dir + 7, theme);
+		const u32 h = file_open(dir, OPEN_DIR);
+		int st = -1;
+		if (h)
+		{
+			file_close(h);
+			if (file_read("ReLive.ini", g_new, sizeof g_new, &n) == 1)
+			{
+				st = ini_set_theme(g_new, &n, sizeof g_new, theme);
+				if (st == 1 && !write_checked("ReLive.ini", g_new, n))
+					st = -1;
+			}
+		}
+		if (st < 0)
+			wadd(notes, cap, L"\n\nThe ReLive theme could not be changed.");
+	}
+	return NULL;
+}
+
+/* ---- message boxes -------------------------------------------------------------- */
+
+static u32 g_result[2]; /* the button, or the four 16-bit key codes of a passcode */
+
+/* Shows a box and waits. Returns the button, or -1 if it was closed with B.
+ * With no buttons it is the console's passcode screen, and 0 means entered. */
+static int ask(u32 user, const wch *title, const wch *text, const wch *const *buttons, u32 count)
+{
+	static u32 ov[7];
+	for (int tries = 0; tries < 40; tries++)
+	{
+		memset(ov, 0, sizeof ov);
+		g_result[0] = g_result[1] = 0;
+		/* The pad that asked, then any pad (nobody has to be signed in). */
+		u32 st = CALL(X_MsgBox, tries & 1 ? 0xFF : user, P(title), P(text), count, P(buttons), 0,
+			count ? 0 : 0x10000, P(g_result), P(ov));
+		if (st == 997)
+		{
+			while (*(volatile u32 *)&ov[0] == 997)
+				sleep_ms(30);
+			st = *(volatile u32 *)&ov[0];
+			sleep_ms(200); /* let it finish closing before the next one */
+			if (st)
+				return -1;
+			if (!count)
+				return 0;
+			return g_result[0] < count ? (int)g_result[0] : -1;
+		}
+		if (tries == 39)
+			logs("message box refused", st);
+		sleep_ms(250); /* the Guide is still closing */
+	}
+	return -1;
+}
+
+static int db_page(void *file, u32 at, void *buf, size_t n)
+{
+	u32 iosb[2] = {0, 0};
+	int64_t where = at;
+	return (int)CALL(K_NtRead, *(u32 *)file, 0, 0, 0, P(iosb), P(buf), (u32)n, P(&where)) >= 0 && iosb[1] == n;
+}
+
+/* Leaving Kids Mode takes Aurora's passcode, if Aurora has one set. Returns 0
+ * to stop. */
+static int unlock(u32 user)
+{
+	static const char *const paths[2] = {"Aurora_USB\\Data\\Databases\\settings.db", "Aurora\\Data\\Databases\\settings.db"};
+	const wch *ok = L"OK";
+	u32 code = 0, file = 0;
+	int found = 0;
+	for (int i = 0; i < 2 && !file; i++)
+	{
+		file = file_open(paths[i], OPEN_READ);
+		/* No such file or folder is fine; any other failure is not. */
+		if (!file && g_open_status != 0xC0000034 && g_open_status != 0xC000003A && g_open_status != 0xC000000F)
+			found = -1;
+	}
+	if (file)
+	{
+		found = aurora_passcode(db_page, &file, &code);
+		file_close(file);
+	}
+	if (!found)
+		return 1;
+	if (found < 0)
+	{
+		logs("Aurora's passcode could not be read", g_open_status);
+		ask(user, CAPTION, L"Aurora's passcode could not be read, so Kids Mode stays locked.\n\nUse GODsend's launch.ini manager instead.", &ok, 1);
+		return 0;
+	}
+	if (ask(user, CAPTION, L"Kids Mode is locked. Enter your Aurora passcode.", NULL, 0) < 0)
+		return 0;
+	if (passcode_matches(code, (const u16 *)g_result))
+		return 1;
+	ask(user, CAPTION, L"That passcode is not right.", &ok, 1);
+	return 0;
+}
+
+static void run_menu(u32 user)
+{
+	static wch text[640], label[3][80];
+	const wch *buttons[3];
+	char now[68];
+	size_t n = 0;
+
+	list_modes();
+	logs("menu opened, modes", (u32)g_mode_count);
+	if (!g_mode_count)
+	{
+		buttons[0] = L"OK";
+		ask(user, CAPTION, L"There are no launch modes in Hdd:\\launch_ini yet.\n\nAdd some with GODsend's launch.ini manager.", buttons, 1);
+		return;
+	}
+	now[0] = 0;
+	if (file_read("launch.ini", g_old, sizeof g_old, &n) == 1)
+	{
+		ini_applied(g_old, n, now, sizeof now);
+		if (ini_is_kids(now) && !unlock(user))
+			return;
+	}
+
+	/* A box has three buttons at most: up to three modes, or two and More. */
+	const int per = g_mode_count <= 3 ? 3 : 2, pages = (g_mode_count + per - 1) / per;
+	int page = 0, pick = -1;
+	while (pick < 0)
+	{
+		text[0] = 0;
+		wadd(text, 640, L"Current mode: ");
+		if (now[0])
+			add_mode_name(text, 640, now);
+		else
+			wadd(text, 640, L"custom");
+		wadd(text, 640, L"\n\nPick a mode to switch to.");
+		if (pages > 1)
+		{
+			wadd(text, 640, L"  (");
+			waddn(text, 640, (u32)page + 1);
+			wadd(text, 640, L" of ");
+			waddn(text, 640, (u32)pages);
+			wadd(text, 640, L")");
+		}
+		int count = 0;
+		for (int i = page * per; i < g_mode_count && count < per; i++, count++)
+		{
+			label[count][0] = 0;
+			add_mode_name(label[count], 80, g_modes[i]);
+			buttons[count] = label[count];
+		}
+		const int modes = count;
+		if (pages > 1)
+			buttons[count++] = L"More...";
+		const int b = ask(user, CAPTION, text, buttons, (u32)count);
+		if (b < 0)
+			return;
+		if (b < modes)
+			pick = page * per + b;
+		else
+			page = (page + 1) % pages;
+	}
+
+	text[0] = 0;
+	add_mode_name(text, 640, g_modes[pick]);
+	wadd(text, 640, L" is set.");
+	static wch notes[320];
+	notes[0] = 0;
+	const wch *error = apply_mode(g_modes[pick], notes, 320);
+	logs(error ? "apply failed, mode" : "applied mode", (u32)pick);
+	if (error)
+	{
+		buttons[0] = L"OK";
+		ask(user, CAPTION, error, buttons, 1);
+		return;
+	}
+	wadd(text, 640, notes);
+	wadd(text, 640, L"\n\nIt takes effect after a restart. Restart now?");
+	buttons[0] = L"Yes";
+	buttons[1] = L"No";
+	if (ask(user, CAPTION, text, buttons, 2) == 0)
+	{
+		sleep_ms(500);
+		CALL(K_HalReturnToFirmware, 1); /* a full hardware restart */
+	}
+}
+
+/* ---- the Guide (all of this runs on its UI thread) --------------------------- */
+
+typedef struct { u32 size, kind, handled, data_size; void *data; } xmsg;
+typedef struct { float x, y, z; } vec3;
+enum { XM_SHOWN = 17, XM_SHOW = 18, XM_GET_TEXT = 2015, XM_SET_TEXT = 2016, XM_PRESS = 2021 };
+
+void *lm_real_message;
+static void *g_real_scene, *g_real_text, *g_real_input, *g_real_frame;
+static volatile u32 g_ready, g_request, g_close_guide;
+static xobj g_columns[4]; /* the button columns that hold our entry */
+static u32 g_last_place;
+
+static int has_id(xobj o, const wch *id)
+{
+	const wch *s = NULL;
+	return o && (hr_t)CALL(X_GetId, o, P(&s)) >= 0 && s && wsame(s, id);
+}
+
+static xobj parent_of(xobj o)
+{
+	xobj p = 0;
+	return (hr_t)CALL(X_Parent, o, P(&p)) >= 0 ? p : 0;
+}
+
+static xobj first_child(xobj o)
+{
+	xobj c = 0;
+	CALL(X_FirstChild, o, P(&c));
+	return c;
+}
+
+static xobj next_of(xobj o)
+{
+	xobj n = 0;
+	return (hr_t)CALL(X_Next, o, P(&n)) >= 0 ? n : 0;
+}
+
+static xobj find_child(xobj parent, const wch *id)
+{
+	int guard = 64;
+	for (xobj c = first_child(parent); c && guard--; c = next_of(c))
+		if (has_id(c, id))
+			return c;
+	return 0;
+}
+
+static xobj find_deep(xobj parent, const wch *id, int depth)
+{
+	int guard = 64;
+	for (xobj c = first_child(parent); c && guard--; c = next_of(c))
+	{
+		const xobj hit = has_id(c, id) ? c : depth ? find_deep(c, id, depth - 1) : 0;
+		if (hit)
+			return hit;
+	}
+	return 0;
+}
+
+static u32 send(xobj o, u32 kind, void *data, u32 size)
+{
+	xmsg m = {sizeof m, kind, 0, size, data};
+	return CALLP(lm_real_message, o, P(&m));
+}
+
+static int shown(xobj o)
+{
+	u32 v = 0;
+	send(o, XM_SHOWN, &v, 4);
+	return v != 0;
+}
+
+static int in_our_column(xobj o)
+{
+	const xobj p = parent_of(o);
+	for (int i = 0; p && i < 4; i++)
+		if (g_columns[i] == p)
+			return 1;
+	return 0;
+}
+
+/* Our button, or the caption inside its visual. */
+static int is_ours(xobj o)
+{
+	if (has_id(o, BUTTON_ID))
+		return in_our_column(o);
+	if (!has_id(o, LABEL_ID))
+		return 0;
+	for (int i = 0; i < 4 && (o = parent_of(o)); i++)
+		if (has_id(o, BUTTON_ID))
+			return in_our_column(o);
+	return 0;
+}
+
+/* Shows the entry one row below the lowest visible button. The Guide moves
+ * its rows after building them, so this is repeated while it is open. */
+static void place(xobj column)
+{
+	const xobj entry = find_child(column, BUTTON_ID);
+	float y[32];
+	vec3 low = {0, -1, 0}, pos;
+	int n = 0, guard = 32;
+	if (!entry)
+		return;
+	for (xobj c = first_child(column); c && guard--; c = next_of(c))
+	{
+		if (c == entry || !shown(c) || (hr_t)CALL(X_GetPos, c, P(&pos)) < 0)
+			continue;
+		y[n++] = pos.y;
+		if (pos.y > low.y)
+			low = pos;
+	}
+	if (n < 2)
+		return;
+	float pitch = 0;
+	for (int i = 0; i < n; i++)
+		for (int j = 0; j < n; j++)
+		{
+			const float gap = y[j] - y[i];
+			if (gap > 4 && (pitch == 0 || gap < pitch))
+				pitch = gap;
+		}
+	if (pitch == 0 || (hr_t)CALL(X_GetPos, entry, P(&pos)) < 0)
+		return;
+	if (!shown(entry))
+	{
+		u32 on = 1;
+		send(entry, XM_SHOW, &on, 4);
+	}
+	const float dx = pos.x - low.x, dy = pos.y - (low.y + pitch);
+	if (dx > -0.5f && dx < 0.5f && dy > -0.5f && dy < 0.5f)
+		return;
+	pos.x = low.x;
+	pos.y = low.y + pitch;
+	CALL(X_SetPos, entry, P(&pos));
+	logs("entry placed at y", (u32)(int)pos.y);
+}
+
+u32 lm_on_scene(const wch *base, const wch *path, void *init, xobj *scene)
+{
+	const u32 r = CALLP(g_real_scene, P(base), P(path), P(init), P(scene));
+	if (!g_ready || (hr_t)r < 0 || !scene || !*scene)
+		return r;
+	const xobj entry = find_deep(*scene, BUTTON_ID, 8);
+	const xobj column = entry ? parent_of(entry) : 0;
+	if (!column || !find_child(column, NEIGHBOUR_ID))
+	{
+		if (find_deep(*scene, NEIGHBOUR_ID, 8))
+			logs("a Settings tab has no spare button", *scene);
+		return r;
+	}
+	int slot = 0;
+	for (int i = 3; i >= 0; i--)
+		if (!g_columns[i] || !CALL(X_IsValid, g_columns[i]))
+			slot = i;
+	g_columns[slot] = column;
+	const xobj label = find_deep(entry, LABEL_ID, 4);
+	CALLP(g_real_text, entry, P(CAPTION));
+	if (label)
+		CALLP(g_real_text, label, P(CAPTION));
+	place(column);
+	return r;
+}
+
+u32 lm_on_text(xobj o, const wch *text)
+{
+	if (g_ready && is_ours(o))
+		text = CAPTION;
+	return CALLP(g_real_text, o, P(text));
+}
+
+u32 lm_on_message(xobj o, xmsg *m)
+{
+	if (!g_ready || !m->data || !has_id(o, BUTTON_ID) || !in_our_column(o))
+		return CALLP(lm_real_message, o, P(m));
+	u32 *d = m->data;
+	if (m->kind == XM_PRESS)
+	{
+		const u32 user = ((u8 *)m->data)[4];
+		g_request = 1 + (user < 4 ? user : 0);
+		g_close_guide = 1;
+		m->handled = 1;
+		return 0; /* the hidden button's own action never runs */
+	}
+	if (m->kind == XM_SHOW)
+		d[0] = 1;
+	if (m->kind == XM_SET_TEXT)
+		d[3] = P(CAPTION);
+	const u32 r = CALLP(lm_real_message, o, P(m));
+	if (m->kind == XM_GET_TEXT && !d[2])
+	{
+		d[3] = P(CAPTION);
+		m->handled = 1;
+	}
+	return r;
+}
+
+u32 lm_on_input(u16 *key)
+{
+	const u32 r = CALLP(g_real_input, P(key));
+	if (g_close_guide && key)
+	{
+		/* Close the Guide as B would, so the picker can open. */
+		u16 b[4] = {0x5801, 0, 1, key[3]};
+		g_close_guide = 0;
+		CALLP(g_real_input, P(b));
+		b[2] = 2;
+		CALLP(g_real_input, P(b));
+	}
+	return r;
+}
+
+u32 lm_on_frame(void)
+{
+	const u32 r = CALLP(g_real_frame, 0), now = CALL(X_TickCount, 0);
+	if (!g_ready || now - g_last_place < 100)
+		return r;
+	g_last_place = now;
+	for (int i = 0; i < 4; i++)
+	{
+		if (!g_columns[i])
+			continue;
+		if (CALL(X_IsValid, g_columns[i]))
+			place(g_columns[i]);
+		else
+			g_columns[i] = 0;
+	}
+	return r;
+}
+
+/* ---- hooking --------------------------------------------------------------------- */
+
+static void flush_code(void *p, u32 size)
+{
+#ifdef __powerpc__
+	const u32 end = P(p) + size;
+	for (u32 a = P(p) & ~31u; a < end; a += 32)
+		__asm__ volatile("dcbst 0, %0" : : "r"(a) : "memory");
+	__asm__ volatile("sync" : : : "memory");
+	for (u32 a = P(p) & ~31u; a < end; a += 32)
+		__asm__ volatile("icbi 0, %0" : : "r"(a) : "memory");
+	__asm__ volatile("sync; isync" : : : "memory");
+#else
+	(void)p; /* the host test */
+	(void)size;
+#endif
+}
+
+/* A jump through `reg`: r11 at a function's start, r0 in the middle of one,
+ * where r11 may already hold something. */
+static int put_jump(u32 *at, u32 to, u32 reg, u32 link)
+{
+	at[0] = 0x3C000000 | reg << 21 | to >> 16;                   /* lis reg, hi */
+	at[1] = 0x60000000 | reg << 21 | reg << 16 | (to & 0xFFFF);  /* ori reg, reg, lo */
+	at[2] = 0x7C0903A6 | reg << 21;                              /* mtctr reg */
+	at[3] = 0x4E800420 | link;                                   /* bctr or bctrl */
+	return 4;
+}
+
+/* Where another plugin's jump at the start of a function goes, or 0. */
+static u32 existing_jump(const u32 *c)
+{
+	const u32 r = (c[0] >> 21) & 31;
+	if (c[0] >> 26 != 15 || (c[0] >> 16 & 31) || c[2] != (0x7C0903A6 | r << 21) || c[3] != 0x4E800420)
+		return 0;
+	if (c[1] >> 16 == (0x6000 | r << 5 | r))
+		return c[0] << 16 | (c[1] & 0xFFFF);
+	if (c[1] >> 16 == (0x3800 | r << 5 | r))
+		return (c[0] << 16) + (u32)(int32_t)(int16_t)c[1];
+	return 0;
+}
+
+static void *hook(void *target, void (*to)(void), int slot)
+{
+	u32 *code = target, *t = lm_trampolines[slot], jump[4];
+	int n = 0;
+	const u32 chained = existing_jump(code);
+	if (chained)
+		n = put_jump(t, chained, 11, 0);
+	for (int i = 0; !chained && i < 4; i++)
+	{
+		const u32 w = code[i], op = w >> 26, pc = P(&code[i]);
+		if (op == 18) /* b, bl */
+		{
+			const u32 off = (u32)((int32_t)(w << 6) >> 6) & ~3u;
+			n += put_jump(t + n, w & 2 ? off : pc + off, 0, w & 1);
+		}
+		else if (op == 16) /* bc: skip a long jump unless the condition holds */
+		{
+			const u32 off = (u32)(int32_t)(int16_t)(w & 0xFFFC), dest = w & 2 ? off : pc + off;
+			if (w & 1 || !(w & 0x00800000) || (dest > P(code) && dest < P(code + 4)))
+				return NULL; /* counts CTR, links, or lands in the moved part */
+			t[n++] = (w & 0xFFFF0000) | 8;
+			t[n++] = 0x48000014;
+			n += put_jump(t + n, dest, 0, 0);
+		}
+		else if (op == 19) /* bclr, bcctr */
+			return NULL;
+		else
+			t[n++] = w;
+	}
+	if (!chained)
+		n += put_jump(t + n, P(code + 4), 0, 0);
+	flush_code(t, (u32)n * 4);
+
+	/* Hold anyone arriving at the first word while the rest is written. */
+	put_jump(jump, P(to), 11, 0);
+	*(volatile u32 *)&code[0] = 0x48000000;
+	flush_code(code, 4);
+	for (int i = 1; i < 4; i++)
+		*(volatile u32 *)&code[i] = jump[i];
+	flush_code(code, 16);
+	*(volatile u32 *)&code[0] = jump[0];
+	flush_code(code, 4);
+	return t;
+}
+
+/* A hook that cannot be made is left out; without the first four there is no
+ * entry, and the ones already in place just pass calls through. */
+static int install(void)
+{
+	static void **const real[5] = {&g_real_text, &lm_real_message, &g_real_input, &g_real_frame, &g_real_scene};
+	static const u8 id[5] = {X_SetText, X_Message, X_Input, X_Frame, X_Scene};
+	void (*const to[5])(void) = {lm_hook_text, lm_hook_message, lm_hook_input, lm_hook_frame, lm_hook_scene};
+	for (int i = 0; i < 5; i++)
+	{
+		const u32 *c = g_fn[id[i]];
+		logs(existing_jump(c) ? "hooking (chained)" : "hooking", P(c));
+		/* The trampoline address is known before the hook goes live. */
+		*real[i] = lm_trampolines[i];
+		if (!hook(g_fn[id[i]], to[i], i))
+		{
+			logs("cannot hook, first word", c[0]);
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/* ---- start --------------------------------------------------------------------------- */
+
+void lm_thread(void)
+{
+	/* Let the other plugins and the dashboard settle first. */
+	sleep_ms(6000);
+	while (!resolve("xam.xex", K_COUNT, F_COUNT))
+		sleep_ms(1000);
+	g_ready = (u32)install();
+	logs("ready", g_ready);
+	for (;;)
+	{
+		const u32 want = g_request;
+		if (want)
+		{
+			run_menu(want - 1);
+			g_request = 0;
+		}
+		if (g_log_saved != g_log_len)
+		{
+			const u32 n = g_log_len;
+			file_write("LaunchMode.log", g_log, n);
+			g_log_saved = n;
+		}
+		sleep_ms(100);
+	}
+}
+
+int lm_dllmain(u32 module, u32 reason, void *reserved)
+{
+	(void)module;
+	(void)reserved;
+	if (reason != 1)
+		return 1;
+	if (!resolve("xboxkrnl.exe", 0, K_COUNT))
+		return 0;
+	u32 thread = 0, id = 0;
+	/* Flag 2: a system thread, which outlives games. */
+	if ((int)CALL(K_ExCreateThread, P(&thread), 0x8000, P(&id), 0, P(lm_thread_entry), 0, 2) < 0)
+		return 0;
+	CALL(K_NtClose, thread);
+	return 1;
+}
