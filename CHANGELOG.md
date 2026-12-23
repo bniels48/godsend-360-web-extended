@@ -7,6 +7,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.19.1] - 2026-12-23
+
+### Fixed
+- LaunchMode loads at 0x91CE0000 instead of 0x91D00000, the address AnyLink 360
+  uses. The two can now be loaded together.
+
 ## [2.19.0] - 2026-12-23
 
 ### Added
