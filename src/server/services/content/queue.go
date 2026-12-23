@@ -2,6 +2,7 @@
 package content
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"mime"
@@ -86,6 +87,9 @@ func (s *Service) QueueContentDownload(req models.ContentQueueRequest, xboxConn 
 		req.GameName = strings.ToUpper(req.TitleID)
 	}
 	queueKey := req.GameName + " - " + req.DisplayName
+	s.App.SuppressedJobs.Delete(queueKey) // it may have been removed from the queue before
+	control := s.App.BeginJob(queueKey)
+	defer s.App.FinishJob(queueKey, control)
 	safeName := helpers.SanitizeFilename(req.GameName + "_" + req.DisplayName)
 	gameDir := filepath.Join(s.App.ToolsDir, "Ready", safeName)
 	os.MkdirAll(gameDir, 0755)
@@ -117,7 +121,13 @@ func (s *Service) QueueContentDownload(req models.ContentQueueRequest, xboxConn 
 		}
 		localPath := filepath.Join(gameDir, fileName)
 		s.App.LogStatus(queueKey, "Processing", fmt.Sprintf("Downloading %s…", fileName))
-		serverName, err := s.downloadURLToFile(req.SourceURL, localPath)
+		var serverName string
+		// A small direct download: it can be canceled, not paused.
+		err := control.Run(context.Background(), func(ctx context.Context) error {
+			var err error
+			serverName, err = s.downloadURLToFile(ctx, req.SourceURL, localPath)
+			return err
+		})
 		if err != nil {
 			s.App.LogStatus(queueKey, "Error", fmt.Sprintf("Download failed: %v", err))
 			return err
@@ -305,8 +315,8 @@ func (s *Service) queueViaTorrent(req models.ContentQueueRequest, xboxConn *mode
 // That name matters for title updates: XboxUnity serves them under the name
 // Xbox Live uses (tu00000001_00000000 for every Minecraft update, for
 // example), which is how the console and Aurora's own downloader store them.
-func (s *Service) downloadURLToFile(url, dest string) (string, error) {
-	req, err := http.NewRequest("GET", url, nil)
+func (s *Service) downloadURLToFile(ctx context.Context, url, dest string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return "", err
 	}

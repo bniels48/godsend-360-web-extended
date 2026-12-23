@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { getVPN, type VPNInfo,
-  addToWishlist, artworkThumbnailUrl, browse, enqueueGame, getConfig, getDiscInfo, getDrives, getRomSystems, pingXbox, searchArtwork,
+import {
+  addToWishlist, artworkThumbnailUrl, browse, enqueueGame, getConfig, getDiscInfo, getDrives, getRomSystems, getVPN, pauseGameJob, pingXbox, searchArtwork,
   ApiError, getUnifiedQueue, removeFtpJob, removeGameJob, retryUpload, setApiBaseUrl, type AuroraGame, type BrowseResult, type DiscInfo, type InstallType, type Job, type ServerConfig, type Source,
 } from './api'
 import { useI18n, type Translate, type TranslationKey } from './i18n'
@@ -105,7 +105,7 @@ function storedServerUrl(): string {
 }
 
 function stateLabel(state: string, t: Translate): string {
-  const key = ({ Processing: 'stateProcessing', Ready: 'stateReady', Error: 'stateError', Idle: 'stateIdle' } as Record<string, TranslationKey>)[state]
+  const key = ({ Processing: 'stateProcessing', Ready: 'stateReady', Error: 'stateError', Idle: 'stateIdle', Paused: 'statePaused' } as Record<string, TranslationKey>)[state]
   return key ? t(key) : state
 }
 
@@ -113,6 +113,19 @@ function Jobs({ jobs, error, onRefresh, onRemoved, xboxIp }: { jobs: Job[]; erro
   const { t } = useI18n()
   const [retrying, setRetrying] = useState<string | null>(null)
   const [retryError, setRetryError] = useState('')
+  const [busy, setBusy] = useState('')
+  const [confirming, setConfirming] = useState('')
+  useEffect(() => {
+    if (!confirming) return
+    const id = window.setTimeout(() => setConfirming(''), 4000)
+    return () => clearTimeout(id)
+  }, [confirming])
+  async function act(job: Job, action: () => Promise<void>) {
+    setBusy(job.game); setConfirming(''); setRetryError('')
+    try { await action(); onRemoved() }
+    catch (cause) { setRetryError(cause instanceof Error ? cause.message : String(cause)) }
+    finally { setBusy('') }
+  }
   async function retry(job: Job) {
     setRetrying(job.game); setRetryError('')
     try { await retryUpload(job.game, isIp(xboxIp) ? xboxIp.trim() : undefined); onRemoved() }
@@ -130,6 +143,10 @@ function Jobs({ jobs, error, onRefresh, onRemoved, xboxIp }: { jobs: Job[]; erro
     {jobs.map(job => <article className="job" key={`${job.kind || 'game'}-${job.game}`}>
       <div className="job-head"><span className={`status-dot ${job.state.toLowerCase()}`} /><strong>{job.game}</strong></div>
       <div className="job-meta"><span>{job.kind === 'ftp' ? 'FTP' : t('gameJob')} · {stateLabel(job.state, t)}{job.progress !== undefined && ` · ${job.progress}%`}</span><span>{job.message}</span></div>
+      {job.kind !== 'ftp' && ['Processing', 'Paused', 'Pending FTP', 'Queued'].includes(job.state) && <div className="job-actions">
+        {(job.pausable || job.state === 'Paused') && <button className="button secondary" disabled={busy === job.game} onClick={() => void act(job, () => pauseGameJob(job.game, job.state === 'Paused'))}>{job.state === 'Paused' ? `▶ ${t('resumeJob')}` : `❚❚ ${t('pauseJob')}`}</button>}
+        <button className={confirming === job.game ? 'button danger' : 'button secondary'} disabled={busy === job.game} onClick={() => { if (confirming === job.game) void act(job, () => removeGameJob(job.game)); else setConfirming(job.game) }}>{confirming === job.game ? t('confirmAgain') : t('cancelJob')}</button>
+      </div>}
       {['Ready', 'Error', 'Idle'].includes(job.state) && <div className="job-actions">{job.retryable && <button className="text-button" disabled={retrying !== null} title={job.keptBytes ? t('retryUploadHint', { size: `${(job.keptBytes / 2 ** 20).toFixed(job.keptBytes > 2 ** 30 ? 0 : 1)} MB` }) : undefined} onClick={() => void retry(job)}>{retrying === job.game ? '…' : t('retryUpload')}</button>}<button className="text-button" onClick={() => { const action = job.kind === 'ftp' && job.removeId !== undefined ? removeFtpJob(job.removeId) : removeGameJob(job.game); void action.then(onRemoved) }}>{t('remove')}</button></div>}
     </article>)}
   </div>
@@ -236,7 +253,6 @@ export default function App() {
   const [serverSaving, setServerSaving] = useState(false)
   const [xboxIp, setXboxIp] = useState(() => localStorage.getItem('godsend.xboxIp') || '')
   const [ipInput, setIpInput] = useState(xboxIp)
-  const [tunnel, setTunnel] = useState<VPNInfo | null | 'error'>(null)
   const [xboxState, setXboxState] = useState<'idle' | 'checking' | 'connected' | 'error'>('idle')
   const [xboxError, setXboxError] = useState<unknown>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -319,9 +335,11 @@ export default function App() {
   const activeJobs = jobs.filter(job => job.state === 'Processing').length
   const waitingCount = scheduler.state.pending.length
 
-  const checkXbox = useCallback(async (ip = xboxIp) => {
+  // quiet keeps the last state on screen while it checks again.
+  const checkXbox = useCallback(async (ip = xboxIp, quiet = false) => {
     if (!isIp(ip)) { setXboxError(new LocalizedError('invalidIp')); setXboxState('error'); return }
-    setXboxState('checking'); setXboxError(null)
+    if (!quiet) setXboxState('checking')
+    setXboxError(null)
     try { await pingXbox(ip.trim()); setXboxState('connected') }
     catch (cause) { setXboxError(cause); setXboxState('error') }
   }, [serverUrl, xboxIp])
@@ -329,6 +347,34 @@ export default function App() {
   useEffect(() => {
     if (xboxIp) void checkXbox(xboxIp)
   }, [xboxIp, checkXbox])
+
+  // Tunnel state for the menu: null while unknown, 'none' when this server has
+  // no VPN helper.
+  const [tunnel, setTunnel] = useState<{ state: 'up' | 'down' | 'none'; place: string } | null>(null)
+  const checkTunnel = useCallback(async () => {
+    try {
+      const info = await getVPN()
+      setTunnel(!info.installed ? { state: 'none', place: '' } : { state: info.status?.connected ? 'up' : 'down', place: info.active_region_name ?? '' })
+    } catch { setTunnel(null) }
+  }, [])
+  // Both are checked again every minute, when the page comes back to the front
+  // and when the phone menu opens: a dot that is an hour old says nothing.
+  useEffect(() => {
+    const check = () => {
+      if (document.visibilityState !== 'visible') return
+      void checkTunnel()
+      if (xboxIp) void checkXbox(xboxIp, true)
+    }
+    void checkTunnel()
+    const id = window.setInterval(check, 60000)
+    document.addEventListener('visibilitychange', check)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', check) }
+  }, [checkTunnel, checkXbox, xboxIp, serverUrl])
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    void checkTunnel()
+    if (xboxIp) void checkXbox(xboxIp, true)
+  }, [mobileMenuOpen, checkTunnel, checkXbox, xboxIp])
 
   // Seed the console address from the server so a fresh browser or phone does
   // not start blank. localStorage stays the synchronous source for first paint.
@@ -387,16 +433,6 @@ export default function App() {
     }
   }
 
-  // The container reaches the internet only through the WireGuard tunnel, so a
-  // dead tunnel means nothing downloads. Poll it like the Xbox status.
-  useEffect(() => {
-    if (!config) return
-    let cancelled = false
-    const check = () => { getVPN().then(info => { if (!cancelled) setTunnel(info) }).catch(() => { if (!cancelled) setTunnel('error') }) }
-    check()
-    const timer = window.setInterval(check, 60000)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [config])
   const effectiveServerAddress = serverUrl || window.location.origin
   const xboxStatus = xboxState === 'connected'
     ? { label: t('xboxConnected'), className: 'ready' }
@@ -405,14 +441,6 @@ export default function App() {
       : xboxIp
         ? { label: t('xboxUnavailable'), className: 'error' }
         : { label: t('xboxNotConfigured'), className: '' }
-  const tunnelStatus = tunnel === null
-    ? { label: t('tunnelChecking'), className: 'processing' }
-    : tunnel === 'error'
-      ? { label: t('tunnelUnknown'), className: 'error' }
-      : tunnel.status?.connected
-        ? { label: t('tunnelConnected'), className: 'ready' }
-        : { label: t('tunnelDown'), className: 'error' }
-  const tunnelDetail = tunnel && tunnel !== 'error' ? (tunnel.active_region_name || tunnel.status?.endpoint || '') : ''
 
   return <div className="app-shell">
     {mobileMenuOpen && <button className="mobile-nav-backdrop" aria-label={t('closeNavigation')} onClick={() => { setMobileMenuOpen(false); menuButton.current?.focus() }} />}
@@ -438,16 +466,16 @@ export default function App() {
           <div className="connection-line"><span className={config ? 'status-dot ready' : 'status-dot error'} />{config ? t('serverConnected') : t('noConnection')}</div>
           <small>{effectiveServerAddress}</small>
         </div>
+        {tunnel && tunnel.state !== 'none' && <div className="rail-status">
+          <span className="rail-caption">{t('tunnel')}</span>
+          <div className="connection-line"><span className={tunnel.state === 'up' ? 'status-dot ready' : 'status-dot error'} />{t(tunnel.state === 'up' ? 'tunnelConnected' : 'tunnelDown')}</div>
+          {tunnel.place && <small>{tunnel.place}</small>}
+        </div>}
         <div className="rail-status">
           <span className="rail-caption">{t('xbox')}</span>
           <div className="connection-line"><span className={`status-dot ${xboxStatus.className}`} />{xboxStatus.label}</div>
           {xboxIp && <small>{xboxIp}</small>}
         </div>
-        {!(tunnel && tunnel !== 'error' && !tunnel.installed) && <div className="rail-status">
-          <span className="rail-caption">{t('tunnel')}</span>
-          <div className="connection-line"><span className={`status-dot ${tunnelStatus.className}`} />{tunnelStatus.label}</div>
-          {tunnelDetail && <small>{tunnelDetail}</small>}
-        </div>}
       </div>
     </aside>
 

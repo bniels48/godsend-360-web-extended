@@ -223,6 +223,8 @@ func torrentTrackers(mi *metainfo.MetaInfo) []string {
 // Debrid downloader is supplied and succeeds, pulls the file over HTTP; otherwise
 // it shells out to aria2c with --select-file so only that file is downloaded.
 func (s *Service) DownloadViaTorrent(platform, destDir, gameName string, entry models.MinervaEntry, debrid DebridDownloader) (string, error) {
+	job := s.App.Job(gameName)
+	defer job.Downloading()()
 	aria2c, err := s.Aria2cBinary()
 	if err != nil {
 		return "", err
@@ -273,6 +275,9 @@ func (s *Service) DownloadViaTorrent(platform, destDir, gameName string, entry m
 		}
 		destFile := filepath.Join(destDir, selectedBase)
 		handled, derr := debrid(mi.HashInfoBytes().HexString(), info.Name, torrentTrackers(mi), selectedBase, destFile, collectionSize)
+		if job.Canceled() {
+			return "", app.ErrCanceled
+		}
 		if derr != nil {
 			s.App.Logf("TORRENT [%s]: Debrid attempt failed (%v) - falling back to torrent", gameName, derr)
 		} else if handled {
@@ -318,6 +323,7 @@ func (s *Service) DownloadViaTorrent(platform, destDir, gameName string, entry m
 		"--bt-max-peers=100",
 		"--follow-torrent=false", // torrent file is our input, don't re-fetch
 		"--file-allocation=none", // skip pre-allocation - avoids spurious ENOSPC on large files
+		"--auto-save-interval=10", // so little is lost if it is killed
 		"--console-log-level=warn",
 		"--summary-interval=3", // print progress every 3 s
 		"--human-readable=true",
@@ -332,87 +338,95 @@ func (s *Service) DownloadViaTorrent(platform, destDir, gameName string, entry m
 	}
 	_ = torrentURL // URL was used to fetch; aria2c gets the temp file
 
-	cmd := exec.Command(aria2c, args...)
-	// aria2c has no need for the Debrid keys / IA cookie; scrub secret-bearing
-	// env vars so they can't leak via the child's environ (crash dump, /proc).
-	cmd.Env = scrubChildEnv(os.Environ())
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", fmt.Errorf("aria2c pipe: %w", err)
-	}
-	cmd.Stderr = cmd.Stdout // merge stderr into the same pipe
-
-	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("aria2c start: %w", err)
-	}
-
-	// aria2c summary lines look like:
-	//   [#abc123 195MiB/6504MiB(3%) CN:67 DL:9.9MiB ETA:31m]
-	summaryRe := regexp.MustCompile(`\[#\S+\s+([\d.]+\S+)/([\d.]+\S+)\((\d+)%\)[^\]]*DL:([\d.]+\S+)[^\]]*ETA:(\S+)\]`)
-
-	// Drain aria2c output in a goroutine so the pipe never fills and deadlocks cmd.Wait().
-	const tailMax = 50
-	var (
-		tailMu  sync.Mutex
-		tailBuf []string
-	)
-	appendTail := func(line string) {
-		tailMu.Lock()
-		defer tailMu.Unlock()
-		if len(tailBuf) >= tailMax {
-			tailBuf = tailBuf[1:]
+	// aria2c keeps its place in aria2cDir, so after a pause the same command
+	// carries on where it stopped.
+	if err := job.Run(context.Background(), func(ctx context.Context) error {
+		cmd := exec.CommandContext(ctx, aria2c, args...)
+		stopGently(cmd)
+		// aria2c has no need for the Debrid keys / IA cookie; scrub secret-bearing
+		// env vars so they can't leak via the child's environ (crash dump, /proc).
+		cmd.Env = scrubChildEnv(os.Environ())
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return fmt.Errorf("aria2c pipe: %w", err)
 		}
-		tailBuf = append(tailBuf, line)
-	}
+		cmd.Stderr = cmd.Stdout // merge stderr into the same pipe
 
-	doneCh := make(chan struct{})
-	go func() {
-		defer close(doneCh)
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 1<<20), 1<<20)
-		sc.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
-			for i, b := range data {
-				if b == '\n' || b == '\r' {
-					adv := i + 1
-					if b == '\r' && adv < len(data) && data[adv] == '\n' {
-						adv++ // consume \r\n as one unit
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("aria2c start: %w", err)
+		}
+
+		// aria2c summary lines look like:
+		//   [#abc123 195MiB/6504MiB(3%) CN:67 DL:9.9MiB ETA:31m]
+		summaryRe := regexp.MustCompile(`\[#\S+\s+([\d.]+\S+)/([\d.]+\S+)\((\d+)%\)[^\]]*DL:([\d.]+\S+)[^\]]*ETA:(\S+)\]`)
+
+		// Drain aria2c output in a goroutine so the pipe never fills and deadlocks cmd.Wait().
+		const tailMax = 50
+		var (
+			tailMu  sync.Mutex
+			tailBuf []string
+		)
+		appendTail := func(line string) {
+			tailMu.Lock()
+			defer tailMu.Unlock()
+			if len(tailBuf) >= tailMax {
+				tailBuf = tailBuf[1:]
+			}
+			tailBuf = append(tailBuf, line)
+		}
+
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			sc := bufio.NewScanner(stdout)
+			sc.Buffer(make([]byte, 1<<20), 1<<20)
+			sc.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
+				for i, b := range data {
+					if b == '\n' || b == '\r' {
+						adv := i + 1
+						if b == '\r' && adv < len(data) && data[adv] == '\n' {
+							adv++ // consume \r\n as one unit
+						}
+						return adv, data[:i], nil
 					}
-					return adv, data[:i], nil
 				}
+				if atEOF && len(data) > 0 {
+					return len(data), data, nil
+				}
+				return 0, nil, nil
+			})
+			for sc.Scan() {
+				line := strings.TrimRight(sc.Text(), " \t")
+				if line == "" {
+					continue
+				}
+				if m := summaryRe.FindStringSubmatch(line); m != nil {
+					pct, dl, eta := m[3], m[4], m[5]
+					msg := fmt.Sprintf("Torrenting (Minerva): %s%% @ %s/s ETA %s", pct, dl, eta)
+					s.App.Logf("TORRENT [%s]: %s", gameName, msg)
+					s.App.LogStatus(gameName, "Processing", msg)
+					continue
+				}
+				// Keep non-progress lines for post-mortem
+				appendTail(line)
+				s.App.Logf("TORRENT [%s]: aria2c: %s", gameName, line)
 			}
-			if atEOF && len(data) > 0 {
-				return len(data), data, nil
-			}
-			return 0, nil, nil
-		})
-		for sc.Scan() {
-			line := strings.TrimRight(sc.Text(), " \t")
-			if line == "" {
-				continue
-			}
-			if m := summaryRe.FindStringSubmatch(line); m != nil {
-				pct, dl, eta := m[3], m[4], m[5]
-				msg := fmt.Sprintf("Torrenting (Minerva): %s%% @ %s/s ETA %s", pct, dl, eta)
-				s.App.Logf("TORRENT [%s]: %s", gameName, msg)
-				s.App.LogStatus(gameName, "Processing", msg)
-				continue
-			}
-			// Keep non-progress lines for post-mortem
-			appendTail(line)
-			s.App.Logf("TORRENT [%s]: aria2c: %s", gameName, line)
-		}
-	}()
+		}()
 
-	waitErr := cmd.Wait()
-	<-doneCh // ensure pipe is fully drained before proceeding
-	if waitErr != nil {
-		tailMu.Lock()
-		tail := strings.Join(tailBuf, " | ")
-		tailMu.Unlock()
-		if tail == "" {
-			tail = "(no output captured)"
+		waitErr := cmd.Wait()
+		<-doneCh // ensure pipe is fully drained before proceeding
+		if waitErr != nil {
+			tailMu.Lock()
+			tail := strings.Join(tailBuf, " | ")
+			tailMu.Unlock()
+			if tail == "" {
+				tail = "(no output captured)"
+			}
+			return fmt.Errorf("aria2c: %w - last output: %s", waitErr, tail)
 		}
-		return "", fmt.Errorf("aria2c: %w - last output: %s", waitErr, tail)
+		return nil
+	}); err != nil {
+		return "", err
 	}
 
 	// Walk the short temp dir to find the downloaded file.
@@ -445,6 +459,22 @@ func (s *Service) DownloadViaTorrent(platform, destDir, gameName string, entry m
 
 	s.App.Logf("TORRENT [%s]: Download complete (%.0f MB)", gameName, float64(fileSize)/1048576)
 	return destFile, nil
+}
+
+// stopGently makes a canceled aria2c save its progress before it exits. Where
+// that signal does not exist (Windows) it is killed, and carries on from its
+// last automatic save.
+func stopGently(cmd *exec.Cmd) {
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			return cmd.Process.Kill()
+		}
+		// The first signal lets a torrent wind down, which can take ten
+		// seconds of more downloading. A second one ends it now; both save.
+		time.AfterFunc(500*time.Millisecond, func() { cmd.Process.Signal(os.Interrupt) })
+		return nil
+	}
+	cmd.WaitDelay = 15 * time.Second
 }
 
 // moveDownloadedFile moves src to dst, using copy+delete when rename fails (e.g. cross-drive on Windows).

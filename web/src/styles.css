@@ -107,3 +107,10 @@ button,input,select{color:inherit}
 .ini-status span{display:flex;flex-direction:column;gap:2px}
 .ini-status small{opacity:.7}
 .ini-notice{margin-top:10px}
+.job-actions{gap:8px;margin-top:9px}.job-actions .button{min-height:36px;padding:0 13px}.status-dot.paused{background:var(--amber)}
+@media(max-width:700px){
+  .nav-item{min-height:44px;padding:11px 13px}
+  .rail-bottom{gap:7px}.rail-status,.rail-status+.rail-status{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:0;border-top:0}
+  .rail-status small{display:none}
+  .job-actions .button{min-height:42px;flex:1}
+}

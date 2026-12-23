@@ -94,7 +94,11 @@ func (s *Service) downloadIAOrDebrid(srcURL, dest, gameName string, accessRestri
 			s.App.Logf("[INFO] Debrid (%s): IA item not ready in %s - using direct IA", prov.Name(), debrid.DefaultWait)
 		default:
 			s.App.LogStatus(gameName, "Processing", fmt.Sprintf("Debrid (%s): cached, downloading via HTTP…", prov.Name()))
-			if derr := s.Download.DownloadWithProgress(direct, dest, gameName, ""); derr == nil {
+			derr := s.Download.DownloadWithProgress(direct, dest, gameName, "")
+			if derr == app.ErrCanceled {
+				return derr
+			}
+			if derr == nil {
 				s.App.Logf("[INFO] Debrid (%s): downloaded IA item via HTTP", prov.Name())
 				return nil
 			} else {

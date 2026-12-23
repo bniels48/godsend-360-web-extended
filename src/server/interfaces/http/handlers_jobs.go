@@ -7,12 +7,14 @@ import (
 	"net"
 	stdhttp "net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"godsend/app"
+	"godsend/infrastructure/helpers"
 	"godsend/infrastructure/transfer"
 	"godsend/models"
 	"godsend/services/local"
@@ -85,6 +87,16 @@ func (d *Deps) handleTrigger(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	} else {
 		d.App.KeepOriginalMap.Delete(gameName)
 	}
+	// A job canceled a moment ago may still be winding down. Starting the same
+	// one now would have both write the same files.
+	if old := d.App.Job(gameName); old != nil && old.Canceled() {
+		select {
+		case <-old.Done():
+		case <-time.After(20 * time.Second):
+			jsonError(w, 409, "The canceled job is still stopping. Try again in a minute.")
+			return
+		}
+	}
 	d.App.SuppressedJobs.Delete(gameName)
 
 	if status, exists := d.App.JobQueue.Load(gameName); exists {
@@ -93,14 +105,21 @@ func (d *Deps) handleTrigger(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 			jsonSuccess(w, map[string]string{"status": "already_ready"})
 			return
 		}
-		if gs.State == "Processing" {
+		if gs.State == "Processing" || gs.State == "Paused" {
 			jsonSuccess(w, map[string]string{"status": "already_processing"})
 			return
 		}
 	}
 
 	launcher := func(fn func()) {
+		control := d.App.BeginJob(gameName)
 		go func() {
+			defer func() {
+				if control.Canceled() {
+					d.removeJobFiles(gameName)
+				}
+				d.App.FinishJob(gameName, control)
+			}()
 			defer func() {
 				if rec := recover(); rec != nil {
 					d.App.Logf("PANIC processing %s: %v", gameName, rec)
@@ -274,6 +293,9 @@ func (d *Deps) handleDiscInfo(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 			return
 		}
 		rec := models.DiscCompat(info.TitleID, info.DiscNumber)
+		if named, _, ok := models.DiscFromName(gameName); ok {
+			rec = named
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"disc_number":    info.DiscNumber,
@@ -295,6 +317,19 @@ func (d *Deps) handleDiscInfo(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 			"title_id":       fmt.Sprintf("%08X", tid),
 			"recommendation": "content",
 			"notes":          "No executable on disc (data-only Install disc) - GOD is not possible; install as Content (Title ID guessed from game name)",
+			"probed":         false,
+		})
+		return
+	}
+	// The name says what kind of disc it is: better than a guess by number.
+	if rec, number, ok := models.DiscFromName(gameName); ok {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"disc_number":    number,
+			"disc_count":     0,
+			"title_id":       fmt.Sprintf("%08X", models.GuessTitleIDFromMultiDiscName(gameName)),
+			"recommendation": rec.InstallType,
+			"notes":          rec.Notes,
 			"probed":         false,
 		})
 		return
@@ -328,6 +363,8 @@ func (d *Deps) handleQueue(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		Game    string `json:"game"`
 		State   string `json:"state"`
 		Message string `json:"message"`
+		// Pausable is true while the job is downloading.
+		Pausable bool `json:"pausable,omitempty"`
 	}
 	var jobs []JobEntry
 	d.App.JobQueue.Range(func(k, v interface{}) bool {
@@ -336,12 +373,14 @@ func (d *Deps) handleQueue(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 			Game:    k.(string),
 			State:   gs.State,
 			Message: gs.Message,
+
+			Pausable: d.App.Job(k.(string)).Pausable(),
 		})
 		return true
 	})
 	// Sort: Processing first, then Ready, then Error, then others
 	sort.Slice(jobs, func(i, j int) bool {
-		order := map[string]int{"Processing": 0, "Ready": 1, "Error": 2}
+		order := map[string]int{"Processing": 0, "Paused": 0, "Ready": 1, "Error": 2}
 		oi, iok := order[jobs[i].State]
 		oj, jok := order[jobs[j].State]
 		if !iok {
@@ -359,7 +398,58 @@ func (d *Deps) handleQueue(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	json.NewEncoder(w).Encode(jobs)
 }
 
-// handleQueueRemove clears one job or the whole queue (POST /queue/remove?game=name or no game = all).
+// removeJobFiles deletes what a canceled job left in the working folders.
+func (d *Deps) removeJobFiles(game string) {
+	safe := helpers.SanitizeFilename(game)
+	if safe == "" {
+		return
+	}
+	os.RemoveAll(filepath.Join(d.App.ToolsDir, "Ready", safe))
+	temp := filepath.Join(d.App.ToolsDir, "Temp")
+	entries, _ := os.ReadDir(temp)
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), safe)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(rest) {
+		case ".zip", ".7z", ".rar", ".iso", ".zip.aria2", "_torrent", "_ext", "_content", "_dlxb", "_rom.zip", "_rom_ext":
+			os.RemoveAll(filepath.Join(temp, e.Name()))
+		}
+	}
+}
+
+// handleQueuePause pauses or resumes one download (POST /queue/pause?game=name,
+// /queue/resume?game=name).
+func (d *Deps) handleQueuePause(resume bool) stdhttp.HandlerFunc {
+	return func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+		// GET too: Aurora's script cannot POST.
+		if r.Method != stdhttp.MethodPost && r.Method != stdhttp.MethodGet {
+			jsonError(w, 405, "Use GET or POST")
+			return
+		}
+		game := local.NormalizeClientGameName(r.URL.Query().Get("game"))
+		if game == "" {
+			jsonError(w, 400, "Missing game parameter")
+			return
+		}
+		if resume {
+			if !d.App.ResumeJob(game) {
+				jsonError(w, 409, "This job is not paused.")
+				return
+			}
+			jsonSuccess(w, map[string]string{"status": "resumed", "game": game})
+			return
+		}
+		if !d.App.PauseJob(game) {
+			jsonError(w, 409, "Only a running download can be paused.")
+			return
+		}
+		jsonSuccess(w, map[string]string{"status": "paused", "game": game})
+	}
+}
+
+// handleQueueRemove cancels one job or the whole queue (POST /queue/remove?game=name or no game = all).
 func (d *Deps) handleQueueRemove(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	if r.Method != stdhttp.MethodPost && r.Method != stdhttp.MethodGet {
 		jsonError(w, 405, "Use GET or POST /queue/remove?game=GameName (omit game to clear all)")
@@ -375,6 +465,7 @@ func (d *Deps) handleQueueRemove(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		for _, k := range keys {
 			d.App.JobQueue.Delete(k)
 			d.App.SuppressedJobs.Store(k, struct{}{})
+			d.App.Job(k).Cancel()
 		}
 		d.App.Logf("QUEUE: cleared %d job(s)", len(keys))
 		jsonSuccess(w, map[string]string{"status": "cleared", "count": fmt.Sprintf("%d", len(keys))})
@@ -382,6 +473,7 @@ func (d *Deps) handleQueueRemove(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 	}
 	d.App.JobQueue.Delete(game)
 	d.App.SuppressedJobs.Store(game, struct{}{})
+	d.App.Job(game).Cancel()
 	// Also cancel any pending FTP job for this game
 	for _, job := range d.FTP.LoadAllPendingFTPJobs() {
 		if job.GameName == game {

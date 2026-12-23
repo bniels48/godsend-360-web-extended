@@ -25,6 +25,7 @@ type Service struct {
 // DownloadWithProgress downloads urlStr to dest. For Internet Archive URLs it uses a
 // Gopeed-style segment queue (fixed-size ranges, worker pool) when Range is supported.
 func (s *Service) DownloadWithProgress(urlStr, dest, name, ref string) error {
+	defer s.App.Job(name).Downloading()()
 	// Chunked parallel HTTP works for any range-supporting host (archive.org or a
 	// Debrid CDN direct link), so probe unconditionally. archive.org-only auth
 	// headers are applied host-side by ApplyArchiveOrgHeaders.
@@ -107,6 +108,8 @@ func (s *Service) IADownloadChunkedParallel(urlStr, dest, name, ref string, tota
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	job := s.App.Job(name)
+	pausedBefore := job.PausedFor()
 	var written int64
 	startTime := time.Now()
 	progressDone := make(chan struct{})
@@ -121,7 +124,7 @@ func (s *Service) IADownloadChunkedParallel(urlStr, dest, name, ref string, tota
 			case now := <-ticker.C:
 				w := atomic.LoadInt64(&written)
 				pct := float64(w) / float64(totalSize) * 100
-				elapsed := now.Sub(startTime).Seconds()
+				elapsed := (now.Sub(startTime) - (job.PausedFor() - pausedBefore)).Seconds()
 				if elapsed < 0.001 {
 					elapsed = 0.001
 				}
@@ -160,7 +163,9 @@ func (s *Service) IADownloadChunkedParallel(urlStr, dest, name, ref string, tota
 				if ctx.Err() != nil {
 					return
 				}
-				if err := s.iaDownloadRange(ctx, urlStr, ref, out, ss.start, ss.end, &written); err != nil {
+				if err := job.Run(ctx, func(ctx context.Context) error {
+					return s.iaDownloadRange(ctx, urlStr, ref, out, ss.start, ss.end, &written)
+				}); err != nil {
 					errMu.Lock()
 					if firstErr == nil {
 						firstErr = err
@@ -270,6 +275,18 @@ func (s *Service) iaDownloadRange(ctx context.Context, urlStr, ref string, out *
 
 // IADownloadSingle is a single-stream download with up to IAChunkRetries retries.
 func (s *Service) IADownloadSingle(urlStr, dest, name, ref string) error {
+	// This is the fallback for servers without ranges, so after a pause the
+	// file starts over.
+	err := s.App.Job(name).Run(context.Background(), func(ctx context.Context) error {
+		return s.iaDownloadSingle(ctx, urlStr, dest, name, ref)
+	})
+	if err == app.ErrCanceled {
+		os.Remove(dest)
+	}
+	return err
+}
+
+func (s *Service) iaDownloadSingle(ctx context.Context, urlStr, dest, name, ref string) error {
 	isIA := strings.Contains(strings.ToLower(urlStr), "archive.org")
 	var lastErr error
 	for attempt := 0; attempt <= app.IAChunkRetries; attempt++ {
@@ -277,22 +294,29 @@ func (s *Service) IADownloadSingle(urlStr, dest, name, ref string) error {
 			wait := time.Duration(attempt) * app.IAChunkRetryBase
 			s.App.Logf("RETRY download [%s] (attempt %d/%d): %v - waiting %s",
 				name, attempt, app.IAChunkRetries, lastErr, wait)
-			time.Sleep(wait)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
 		}
-		lastErr = s.iaDownloadSingleAttempt(urlStr, dest, name, ref, isIA)
+		lastErr = s.iaDownloadSingleAttempt(ctx, urlStr, dest, name, ref, isIA)
 		if lastErr == nil {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 	return lastErr
 }
 
-func (s *Service) iaDownloadSingleAttempt(urlStr, dest, name, ref string, isIA bool) error {
+func (s *Service) iaDownloadSingleAttempt(ctx context.Context, urlStr, dest, name, ref string, isIA bool) error {
 	client := s.App.IAHTTPClient
 	if !isIA {
 		client = &http.Client{Timeout: 0}
 	}
-	req, err := http.NewRequest("GET", urlStr, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
 	if err != nil {
 		return err
 	}

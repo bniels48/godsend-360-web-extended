@@ -43,8 +43,8 @@ var DiscCompatTable = map[uint32]DiscCompatRec{
 	0x0B4607F2: {InstallType: "god", Notes: "Disc 2 is game continuation"},
 	0x4D5307E6: {InstallType: "god", Notes: "Disc 2 is game continuation"},
 	0x4D5307F1: {InstallType: "god", Notes: "Disc 2 is game continuation"},
-	0x4D53082D: {InstallType: "god", Notes: "Disc 2 contains car/track data"},
-	0x4D53087F: {InstallType: "god", Notes: "Disc 2 contains car/track data"},
+	0x4D53082D: {InstallType: "content", Notes: "Disc 2 is a content install disc (cars and tracks)"},
+	0x4D53087F: {InstallType: "content", Notes: "Disc 2 is a content install disc (cars and tracks)"},
 	0x5345200A: {InstallType: "god", Notes: "Disc 2 is game continuation"},
 	0x4D530877: {InstallType: "god", Notes: "Disc 2 is multiplayer disc"},
 	0x4D530830: {InstallType: "god", Notes: "Multi-disc RPG - all discs are GOD"},
@@ -66,6 +66,40 @@ func DiscCompat(titleID uint32, discNumber byte) DiscCompatRec {
 		return rec
 	}
 	return DiscCompatRec{InstallType: "content", Notes: "Default: Disc 2+ is typically content"}
+}
+
+var (
+	discTag = regexp.MustCompile(`[(\[]([^()\[\]]*)[)\]]`)
+	// "(Install Disc)", "(Disc 2) (Content Install Disc)", "(DLC Installer)",
+	// "(Add-On Content Disc)". Not "(Install-Multiplayer)", which also boots.
+	installTag = regexp.MustCompile(`(?i)(^|[\s-])(install|installs|installer|installation|installations)([\s-]*dis[ck])?$|^add-on (content )?dis[ck]$`)
+	installEnd = regexp.MustCompile(`(?i)\badd-on (installation|content) dis[ck]\b`)
+	// "(Game Disc)", "(Play)", "(Single-Player Campaign)", "(Multiplayer)".
+	playTag = regexp.MustCompile(`(?i)^((game|play)( dis[ck])?|single[- ]play(er)?\b.*|campaign\b.*|multiplayer(-co-op)?)$`)
+	tagDisc = regexp.MustCompile(`(?i)\b(?:disc|disk|dvd|cd)\s*([1-9])\b`)
+)
+
+// DiscFromName reads what a release name says about its disc. "Install" discs
+// hold files for the game disc and go in as content; "Game" and "Play" discs
+// boot and need GOD. ok is false when the name does not say. number is 0 when
+// it is not in the name.
+func DiscFromName(name string) (rec DiscCompatRec, number int, ok bool) {
+	if m := tagDisc.FindStringSubmatch(name); m != nil {
+		number = int(m[1][0] - '0')
+	}
+	for _, m := range discTag.FindAllStringSubmatch(name, -1) {
+		tag := strings.TrimSpace(m[1])
+		if installTag.MatchString(tag) {
+			return DiscCompatRec{InstallType: "content", Notes: "Install disc: holds files the game disc needs"}, number, true
+		}
+		if playTag.MatchString(tag) {
+			rec, ok = DiscCompatRec{InstallType: "god", Notes: "Game disc: this is the one that starts"}, true
+		}
+	}
+	if !ok && installEnd.MatchString(name) {
+		return DiscCompatRec{InstallType: "content", Notes: "Add-on disc: holds content for the game"}, number, true
+	}
+	return rec, number, ok
 }
 
 // Redump-style names often use [DVD2] instead of "Disc 2"; Lua menu uses the same idea.

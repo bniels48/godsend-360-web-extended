@@ -62,12 +62,16 @@ var mcpTools = []mcpTool{
 	{"install_game", "Start downloading/converting a game and installing it to the registered Xbox.", "GET", "/trigger", true, []mcpParam{
 		req("game", "string", "game name as listed by browse_games"), req("platform", "string", "platform"),
 		p("source", "string", "minerva or ia; omit for automatic"), p("install_type", "string", "god, xex or content")}},
-	{"game_status", "Job state for a game: Idle, Processing, Ready, Error, Missing.", "GET", "/status", true, []mcpParam{
+	{"game_status", "Job state for a game: Idle, Processing, Paused, Ready, Error, Missing.", "GET", "/status", true, []mcpParam{
 		req("game", "string", "game name")}},
 	{"disc_info", "Disc compatibility metadata for a local ISO in the Transfer folder.", "GET", "/disc-info", true, []mcpParam{
 		req("game", "string", "game name")}},
 	{"list_queue", "List all active and completed install jobs.", "GET", "/queue", true, nil},
-	{"remove_from_queue", "Remove one install job, or all jobs when game is omitted.", "POST", "/queue/remove", true, []mcpParam{
+	{"pause_job", "Pause a running download. It keeps what it has.", "POST", "/queue/pause", true, []mcpParam{
+		req("game", "string", "game name as listed by list_queue")}},
+	{"resume_job", "Carry on with a paused download.", "POST", "/queue/resume", true, []mcpParam{
+		req("game", "string", "game name as listed by list_queue")}},
+	{"remove_from_queue", "Cancel and remove one install job, or all jobs when game is omitted.", "POST", "/queue/remove", true, []mcpParam{
 		p("game", "string", "game name; omit to clear every job")}},
 	{"data_status", "Active jobs, pending FTP jobs and local data size.", "GET", "/data/status", true, nil},
 	{"clear_data", "Cancel all jobs and pending FTP transfers and wipe Ready/ and Temp/. Destructive.", "GET", "/data/clear", true, nil},

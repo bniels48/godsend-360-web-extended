@@ -19,9 +19,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them from its database (`/webui/xbox/game/deleted`, MCP `xbox_game_deleted`).
   A new transfer for the title, or a row Aurora added after the delete, shows
   again.
-- Tunnel status in the sidebar under Xbox: connected, down (no WireGuard
-  handshake in 5 minutes) or unavailable, with the active VPN region. Checked
-  every minute; hidden when the VPN helper is not installed.
+
+---
+
+## [2.19.0] - 2026-12-23
+
+### Added
+- Pause, Resume and Cancel for each running job, on the Queue page, in the Aurora
+  script and as MCP tools (`/queue/pause`, `/queue/resume`). A paused download
+  keeps what it has. Paused jobs do not survive a server restart.
+- The menu shows whether the VPN tunnel is connected, on phones too. On a phone
+  the status lines are compact, so every menu entry fits.
+
+### Fixed
+- Removing a running job now stops it. Before, it left the list but kept
+  downloading in the background.
+- Discs named "(Install Disc)", "(Add-On Content Disc)" and similar are
+  recommended as Content, and "(Game Disc)" or "(Play)" as GOD, whatever their
+  number. Before, an install disc without "Disc 2" in its name went in as a second
+  game.
+- Forza Motorsport 3 and 4: Disc 2 is a content install disc, not a GOD.
+- The Xbox status in the menu was checked only when the page loaded. It is now
+  checked every minute, and when the page or the phone menu opens.
+- DLC and title updates removed from the queue show up again when queued again.
 
 ---
 

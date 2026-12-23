@@ -205,6 +205,11 @@ function waitForProcessing(gameName)
             dotCount  = dotCount + 1
             failCount = 0
 
+        elseif state == "Paused" then
+            Script.SetStatus("Host: " .. (message or "Paused"))
+            Script.SetProgress(-1)
+            failCount = 0
+
         elseif state == "Processing" then
             local msg = message or "Processing"
             -- Aurora's progress UI does not show multi-line SetStatus text reliably;
