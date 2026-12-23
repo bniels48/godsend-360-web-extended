@@ -66,16 +66,22 @@ static void script(int n, const int *v)
 #define SCRIPT(...) script(sizeof((int[]){__VA_ARGS__}) / sizeof(int), (int[]){__VA_ARGS__})
 
 /* ---- XUI: a column of buttons, each with a visual that holds a label ---- */
-static struct obj { wch id[24]; int parent, shown, alive; float x, y; const wch *text; int pressed; } g_obj[40];
-static int g_obj_n, g_keys_sent, g_scene_root;
+static struct obj { wch id[24]; int parent, shown, alive; float x, y; const wch *text; int pressed, made, dressed, wide, high; wch style[24]; } g_obj[120];
+static int g_obj_n, g_keys_sent, g_scene_root, g_focus;
 static int add(int parent, const wch *id, int visible, float y)
 {
 	struct obj *o = &g_obj[++g_obj_n];
 	memset(o, 0, sizeof *o);
 	for (int i = 0; id[i]; i++)
 		o->id[i] = id[i];
-	o->parent = parent, o->shown = visible, o->alive = 1, o->x = 12, o->y = y;
+	o->parent = parent, o->shown = visible, o->alive = 1, o->x = 12, o->y = y, o->wide = 420, o->high = 47;
 	return g_obj_n;
+}
+
+/* 0 for a visual, whose id names its style. */
+static int wcsncmp_id(const wch *id)
+{
+	return !(id[0] == 'X' && id[3] == 'B');
 }
 
 static u32 fake(int f, const u32 *a)
@@ -201,6 +207,36 @@ static u32 fake(int f, const u32 *a)
 	case X_Frame: return 0;
 	case X_Nav: return 777;
 	case X_Outer: return a[0];
+	case X_Create: *(u32 *)PTR(1) = (u32)add(0, L"", 1, 0); g_obj[g_obj_n].made = 1; return 0;
+	case X_Destroy: g_obj[a[0]].alive = 0; return 0;
+	case X_AddChild: g_obj[a[1]].parent = (int)a[0]; return 0;
+	case X_PropId: 
+		*(u32 *)PTR(2) = wsame(PTR(1), L"Id") ? 7 : wsame(PTR(1), L"Visual") ? 8 : wsame(PTR(1), L"Width") ? 9 : 10;
+		CHECK(*(u32 *)PTR(2) != 10 || wsame(PTR(1), L"Height"));
+		return 0;
+	case X_GetProp:
+		CHECK((a[1] == 9 || a[1] == 10) && !a[2]);
+		*(u32 *)PTR(3) = 4;
+		((float *)PTR(3))[1] = (float)(a[1] == 9 ? g_obj[a[0]].wide : g_obj[a[0]].high);
+		return 0;
+	case X_HasFocus: return (int)a[0] == g_focus;
+	case X_ValInit: case X_ValFree: return 0;
+	case X_ValString: ((u32 *)PTR(0))[1] = a[1]; return 0;
+	case X_SetProp:
+	{
+		const wch *v = (const wch *)(uintptr_t)((u32 *)PTR(3))[1];
+		CHECK(a[1] == 7 || a[1] == 8);
+		for (int i = 0; i == 0 || v[i - 1]; i++)
+			(a[1] == 7 ? g_obj[a[0]].id : g_obj[a[0]].style)[i] = v[i];
+		return 0;
+	}
+	case X_GetVisual:
+		*(u32 *)PTR(1) = 0;
+		for (int i = 1; i <= g_obj_n; i++)
+			if (g_obj[i].parent == (int)a[0] && !wcsncmp_id(g_obj[i].id))
+				*(u32 *)PTR(1) = (u32)i;
+		return 0;
+	case X_AttachVisual: g_obj[a[0]].dressed = 1; return 0;
 	case X_Scene: *(u32 *)PTR(3) = (u32)g_scene_root; return 0;
 	case X_Message:
 	{
@@ -220,7 +256,7 @@ u32 lm_call(void *fn, const u32 *args, int count)
 {
 	u32 outer[10];
 	const int id = (int)(uintptr_t)fn - 1;
-	if (id >= K_COUNT && id != X_MsgBox && id != X_Scene && id != X_Input && id != X_Frame)
+	if (id >= K_COUNT && id != X_MsgBox && id != X_Scene && id != X_Input && id != X_Frame && id != X_Create && id != X_ValInit && id != X_ValFree && id != X_ValString)
 	{
 		memcpy(outer, args, sizeof outer);
 		if (outer[0] > INNER && outer[0] < 2 * INNER)
@@ -232,6 +268,12 @@ u32 lm_call(void *fn, const u32 *args, int count)
 	if (argc[f])
 		CHECK(count == argc[f]);
 	return fake(f, args);
+}
+u32 lm_call_size(void *fn, u32 o, const float *s)
+{
+	CHECK(fn == g_fn[X_SetBounds]);
+	g_obj[o].wide = (int)s[0], g_obj[o].high = (int)s[1];
+	return 0;
 }
 int XexGetModuleHandle(const char *n, u32 *h) { (void)n; *h = 1; return 0; }
 int XexGetProcedureAddress(u32 h, u32 o, void **a) { (void)h; (void)o; (void)a; return -1; }
@@ -453,6 +495,87 @@ static void test_guide(void)
 		g_obj[i].alive = 0;
 	lm_on_frame();
 	CHECK(!g_columns[0] && !g_columns[1] && !g_columns[2] && !g_columns[3]);
+
+	/* Blades: a new button under Shut Down, which the D-pad reaches. */
+	g_scene_root = add(0, L"scnOptions", 1, 0);
+	add(g_scene_root, L"artPanel", 1, 0);
+	add(g_scene_root, L"btnB", 1, 612);
+	add(g_scene_root, L"btnA", 1, 639);
+	const int down = add(g_scene_root, L"btnTurnOff", 1, 420);
+	add(g_scene_root, L"btnPlayTimer", 1, 375);
+	const int top = add(g_scene_root, L"btnOnlineStatus", 1, 330);
+	lm_on_scene(NULL, L"Options.xur", NULL, &scene);
+	const int made = g_obj_n;
+	CHECK(g_obj[made].made && g_obj[made].dressed && g_obj[made].wide == 420 && g_obj[made].parent == g_scene_root);
+	CHECK(g_obj[made].y == 465 && wsame(g_obj[made].text, cap));
+	CHECK(lm_on_nav((u32)down, 1, 0, 1) == (u32)made && lm_on_nav((u32)made, 0, 0, 1) == (u32)down);
+	CHECK(lm_on_nav((u32)made, 1, 0, 1) == (u32)top);
+	p.handled = 0;
+	lm_on_message((u32)made, &p);
+	CHECK(p.handled && g_request == 3 && g_two_deep);
+	g_two_deep = 0;
+	/* It backs out of a page when the picker cannot open yet. */
+	g_keys_sent = 0;
+	g_back = 1;
+	lm_on_frame();
+	CHECK(g_keys_sent == 2 && !g_back);
+	lm_on_frame();
+	CHECK(g_keys_sent == 2);
+	for (int i = 1; i <= g_obj_n; i++)
+		g_obj[i].alive = 0;
+	lm_on_frame();
+
+	/* Proto, signed in: it shows the spare button itself, as its own menu at
+	 * the top, and eight rows are already more than fit. */
+	static const wch *const rows[7] = {L"btnProfile", L"btnPersonalSettings", L"btnFamilySettings", L"btnSystemSettings",
+		L"btnAccountManagement", L"btnKinectTuner", L"btnShutdown"};
+	int row[7];
+	g_scene_root = add(0, L"SettingsTabSignedIn", 1, 1);
+	for (int i = 0; i < 7; i++)
+	{
+		row[i] = add(g_scene_root, rows[i], 1, 28.0f * (float)(i + 1));
+		g_obj[row[i]].wide = 323, g_obj[row[i]].high = 28;
+	}
+	add(row[6], L"XuiButtonGuide", 1, 0);
+	const int proto = add(g_scene_root, L"btnXamShutdown", 1, 0);
+	g_obj[proto].text = L"Proto";
+	lm_on_scene(NULL, L"SettingsTabSignedIn.xur", NULL, &scene);
+	const int mine = g_obj_n;
+	CHECK(g_obj[mine].made && wsame(g_obj[mine].id, L"btnLaunchMode") && wsame(g_obj[mine].style, L"XuiButtonGuide"));
+	CHECK(g_obj[mine].wide == 323 && g_obj[mine].high == 28 && g_obj[mine].y == 224 && wsame(g_obj[mine].text, cap));
+	lm_on_scene(NULL, L"again.xur", NULL, &scene);
+	CHECK(g_obj_n == mine); /* one is enough */
+	lm_on_text((u32)proto, L"Proto 2");
+	CHECK(g_obj[proto].y == 0 && wsame(g_obj[proto].text, L"Proto 2"));
+	p.handled = 0, g_request = 0;
+	lm_on_message((u32)proto, &p);
+	CHECK(!p.handled && g_obj[proto].pressed == 1 && !g_request);
+	lm_on_message((u32)mine, &p);
+	CHECK(p.handled && g_request == 3 && !g_two_deep);
+	g_request = 0;
+	CHECK(lm_on_nav((u32)row[6], 1, 0, 1) == (u32)mine && lm_on_nav((u32)mine, 0, 0, 1) == (u32)row[6]);
+	CHECK(lm_on_nav((u32)mine, 1, 0, 1) == (u32)proto);
+	/* The column follows the selection, and comes back. */
+	static const int walk[][2] = {{0, 1}, {5, 1}, {6, -23}, {7, -51}, {6, -51}, {1, -51}, {0, -27}, {-1, 1}, {7, -51}};
+	for (int i = 0; i < 9; i++)
+	{
+		g_focus = walk[i][0] < 0 ? proto : walk[i][0] == 7 ? mine : row[walk[i][0]];
+		lm_on_frame();
+		lm_on_frame();
+		CHECK(g_obj[g_scene_root].y == (float)walk[i][1]);
+		if (g_obj[g_scene_root].y != (float)walk[i][1])
+			printf("  step %d at %g\n", i, g_obj[g_scene_root].y);
+	}
+	for (int i = 1; i <= g_obj_n; i++)
+		g_obj[i].alive = 0;
+	lm_on_frame();
+
+	/* The same page in another guide is left alone. */
+	g_scene_root = add(0, L"scnOptions", 1, 0);
+	add(g_scene_root, L"btnTurnOff", 1, 420);
+	const int before = g_obj_n;
+	lm_on_scene(NULL, L"Options.xur", NULL, &scene);
+	CHECK(g_obj_n == before && !g_columns[0]);
 
 	/* A tab without the spare button is left alone. */
 	g_scene_root = add(0, L"Other", 1, 0);

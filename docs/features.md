@@ -44,7 +44,8 @@ and the server handles the rest.
   edit, upload and delete them. A `; godsend-relive-theme: NAME` line also sets
   the ReLive theme. Changes take effect after a full power off and on.
 - **Launch Mode in the Xbox Guide.** With the optional LaunchMode plugin, the
-  same profiles can be switched from the Guide's Settings tab, in any mode.
+  same profiles can be switched from the Guide's Settings tab, in any mode
+  (in the Blades theme: Personal Settings, under Shut Down).
   Leaving Kids Mode takes your Aurora passcode. See
   [building.md](building.md#the-launch-mode-plugin).
 - **Job queue.** Downloads, conversions and transfers in one list with speed and

@@ -5,8 +5,10 @@
  * GODsend does, and offers to restart the console.
  *
  * The Settings tab already contains a button retail consoles keep hidden,
- * btnXamShutdown. The plugin shows it one row below the last button, gives it
- * its own caption and handles its press. Nothing the user can see is replaced.
+ * btnXamShutdown. This plugin shows it one row below the last button, with its
+ * own caption and action. Where another plugin already uses that button
+ * (Proto's own menu) or there is none (Blades), it makes a new button instead.
+ * Nothing the user can see is replaced.
  * Function ordinals and layouts were checked on dashboard 17559.
  */
 #include <stdarg.h>
@@ -23,12 +25,15 @@ typedef int32_t hr_t;
 typedef u32 xobj; /* an XUI object handle */
 
 #define ROOT "\\Device\\Harddisk0\\Partition1\\"
-#define BUTTON_ID L"btnXamShutdown"
+#define SPARE_ID L"btnXamShutdown"
+#define MADE_ID L"btnLaunchMode"
 #define NEIGHBOUR_ID L"btnShutdown"
+#define BLADES_NEIGHBOUR_ID L"btnTurnOff"
 #define LABEL_ID L"text_Label"
 #define CAPTION L"Launch Mode"
 
 extern u32 lm_call(void *fn, const u32 *args, int count);
+extern u32 lm_call_size(void *fn, u32 obj, const float *size); /* fn(obj, width, height) */
 extern int XexGetModuleHandle(const char *name, u32 *handle);
 extern int XexGetProcedureAddress(u32 handle, u32 ordinal, void **address);
 extern void lm_thread_entry(void);
@@ -45,11 +50,14 @@ enum
 	K_NtFlush, K_NtQueryDir, K_NtRead, K_NtWrite, K_Alloc, K_Free, K_COUNT,
 	/* xam.xex */
 	X_FirstChild = K_COUNT, X_GetId, X_Next, X_Parent, X_Input, X_Scene, X_Message, X_SetText, X_Frame,
-	X_IsValid, X_SetPos, X_GetPos, X_MsgBox, X_Nav, X_Outer, F_COUNT
+	X_IsValid, X_SetPos, X_GetPos, X_MsgBox, X_Nav, X_Outer,
+	X_Create, X_Destroy, X_AddChild, X_SetBounds, X_PropId, X_SetProp, X_ValInit, X_ValFree, X_ValString,
+	X_GetVisual, X_AttachVisual, X_GetProp, X_HasFocus, F_COUNT
 };
 static const u16 g_ordinals[F_COUNT] = {
 	0x00D, 0x019, 0x028, 0x05A, 0x0CF, 0x0D2, 0x0DB, 0x0E4, 0x0F0, 0x0FF, 0x00B, 0x00F,
 	0x32B, 0x32E, 0x330, 0x331, 0x349, 0x357, 0x35F, 0x363, 0x365, 0x368, 0x3B1, 0x3DF, 0x2CA, 0x396, 0x33F,
+	0x325, 0x326, 0x328, 0x336, 0x348, 0x37C, 0x379, 0x37A, 0x37B, 0x395, 0x38A, 0x347, 0x3E2,
 };
 static void *g_fn[F_COUNT];
 
@@ -345,6 +353,7 @@ static const wch *apply_mode(const char *file, wch *notes, size_t cap)
 
 /* ---- message boxes -------------------------------------------------------------- */
 
+static volatile u32 g_ready, g_request, g_close_guide, g_back, g_two_deep;
 static u32 g_result[2]; /* the button, or the four 16-bit key codes of a passcode */
 
 /* Shows a box and waits. Returns the button, or -1 if it was closed with B.
@@ -352,8 +361,9 @@ static u32 g_result[2]; /* the button, or the four 16-bit key codes of a passcod
 static int ask(u32 user, const wch *title, const wch *text, const wch *const *buttons, u32 count)
 {
 	static u32 ov[7];
-	for (int tries = 0; tries < 40; tries++)
+	for (int tries = 0; tries < 100; tries++)
 	{
+		g_back = 0;
 		memset(ov, 0, sizeof ov);
 		g_result[0] = g_result[1] = 0;
 		/* The pad that asked, then any pad (nobody has to be signed in). */
@@ -364,16 +374,20 @@ static int ask(u32 user, const wch *title, const wch *text, const wch *const *bu
 			while (*(volatile u32 *)&ov[0] == 997)
 				sleep_ms(30);
 			st = *(volatile u32 *)&ov[0];
-			sleep_ms(200); /* let it finish closing before the next one */
+			sleep_ms(100); /* let it finish closing before the next one */
 			if (st)
 				return -1;
 			if (!count)
 				return 0;
 			return g_result[0] < count ? (int)g_result[0] : -1;
 		}
-		if (tries == 39)
+		if (tries == 99)
 			logs("message box refused", st);
-		sleep_ms(250); /* the Guide is still closing */
+		/* The Guide is still closing, or still open a page further up. */
+		if (g_two_deep || tries % 10 == 9)
+			g_back = 1;
+		g_two_deep = 0;
+		sleep_ms(100);
 	}
 	return -1;
 }
@@ -562,7 +576,6 @@ volatile u32 lm_cmd, lm_done, lm_failed, lm_beat, lm_calls[5], lm_out[5];
 #define CRUMB(n) (void)0
 #endif
 static void *g_real_scene, *g_real_text, *g_real_input, *g_real_frame, *g_real_nav;
-static volatile u32 g_ready, g_request, g_close_guide;
 static xobj g_columns[4]; /* the button columns that hold our entry */
 
 static int has_id(xobj o, const wch *id)
@@ -633,24 +646,39 @@ static int in_our_column(xobj o)
 	return 0;
 }
 
+/* Our button in a column: the one made here, or else the spare one. */
+static xobj our_button(xobj column)
+{
+	const xobj made = find_child(column, MADE_ID);
+	return made ? made : find_child(column, SPARE_ID);
+}
+
+static int is_our_button(xobj o)
+{
+	if (has_id(o, MADE_ID))
+		return in_our_column(o);
+	return has_id(o, SPARE_ID) && in_our_column(o) && !find_child(parent_of(o), MADE_ID);
+}
+
 /* Our button, or the caption inside its visual. */
 static int is_ours(xobj o)
 {
-	if (has_id(o, BUTTON_ID))
-		return in_our_column(o);
+	if (is_our_button(o))
+		return 1;
 	if (!has_id(o, LABEL_ID))
 		return 0;
 	for (int i = 0; i < 4 && (o = parent_of(o)); i++)
-		if (has_id(o, BUTTON_ID))
-			return in_our_column(o);
+		if (is_our_button(o))
+			return 1;
 	return 0;
 }
 
-/* The tab's buttons are all named btn-something. */
+/* The rows are all named btn-something; btnA, btnB, btnX and btnY are the
+ * hints at the bottom of the Blades guide. */
 static int is_row(xobj o)
 {
 	const wch *s = NULL;
-	return (hr_t)CALL(X_GetId, o, P(&s)) >= 0 && s && s[0] == 'b' && s[1] == 't' && s[2] == 'n';
+	return (hr_t)CALL(X_GetId, o, P(&s)) >= 0 && s && s[0] == 'b' && s[1] == 't' && s[2] == 'n' && s[3] && s[4];
 }
 
 /* Notes what a Settings tab holds: "id shown y", for the log. */
@@ -681,7 +709,7 @@ static void log_column(xobj column)
  * its rows after building them, so this is repeated while it is open. */
 static void place(xobj column)
 {
-	const xobj entry = find_child(column, BUTTON_ID);
+	const xobj entry = our_button(column);
 	xobj lost[4];
 	float y[32];
 	vec3 low = {0, -1, 0}, pos;
@@ -742,13 +770,14 @@ static void place(xobj column)
 /* The visible row at the top or bottom of the column, not counting ours. */
 static xobj end_row(xobj column, int bottom)
 {
+	const xobj ours = our_button(column);
 	xobj best = 0;
 	float y = 0;
 	vec3 pos;
 	int guard = 32;
 	for (xobj c = first_child(column); c && guard--; c = next_of(c))
 	{
-		if (has_id(c, BUTTON_ID) || !is_row(c) || !shown(c) || (hr_t)CALL(X_GetPos, c, P(&pos)) < 0)
+		if (c == ours || !is_row(c) || !shown(c) || (hr_t)CALL(X_GetPos, c, P(&pos)) < 0)
 			continue;
 		if (!best || (bottom ? pos.y > y : pos.y < y))
 			best = c, y = pos.y;
@@ -766,7 +795,7 @@ u32 lm_on_nav(xobj o, u32 way, u32 skip_disabled, u32 skip_hidden)
 		/* A control has a handle for each class it derives from; the ones
 		 * found through its parent are the outer ones. */
 		const xobj self = CALL(X_Outer, o);
-		if (has_id(o, BUTTON_ID))
+		if (is_our_button(o))
 		{
 			const xobj to = way ? end_row(column, 0) : last;
 			if (to)
@@ -774,12 +803,105 @@ u32 lm_on_nav(xobj o, u32 way, u32 skip_disabled, u32 skip_hidden)
 		}
 		else if (way && self == last)
 		{
-			const xobj entry = find_child(column, BUTTON_ID);
+			const xobj entry = our_button(column);
 			if (entry && shown(entry))
 				return entry;
 		}
 	}
 	return CALLP(g_real_nav, o, way, skip_disabled, skip_hidden);
+}
+
+/* Reads a number property of an element. */
+static int get_float(xobj o, const wch *name, float *out)
+{
+	union { u32 w[12]; float f[12]; } v;
+	u32 prop = 0;
+	memset(&v, 0, sizeof v);
+	CALL(X_ValInit, P(&v));
+	if ((hr_t)CALL(X_PropId, o, P(name), P(&prop)) < 0 || (hr_t)CALL(X_GetProp, o, prop, 0, P(&v)) < 0 || v.w[0] != 4)
+		return 0;
+	*out = v.f[1];
+	return 1;
+}
+
+static void set_string(xobj o, const wch *name, const wch *text)
+{
+	u32 prop = 0, value[12];
+	memset(value, 0, sizeof value);
+	CALL(X_ValInit, P(value));
+	if ((hr_t)CALL(X_ValString, P(value), P(text)) >= 0 && (hr_t)CALL(X_PropId, o, P(name), P(&prop)) >= 0)
+		CALL(X_SetProp, o, prop, 0, P(value));
+	CALL(X_ValFree, P(value));
+}
+
+/* Makes a button that looks like the row `like`. A visual's Id is the name of
+ * the style it came from. */
+static xobj make_button(xobj column, xobj like)
+{
+	float size[2];
+	xobj b = 0, visual = 0;
+	const wch *style = NULL;
+	if (!get_float(like, L"Width", &size[0]) || !get_float(like, L"Height", &size[1]))
+		return 0;
+	CALL(X_Create, P(L"XuiButton"), P(&b));
+	if (!b)
+		return 0;
+	set_string(b, L"Id", MADE_ID);
+	if ((hr_t)CALL(X_GetVisual, like, P(&visual)) >= 0 && visual && (hr_t)CALL(X_GetId, visual, P(&style)) >= 0 &&
+		style && style[0])
+		set_string(b, L"Visual", style);
+	lm_call_size(g_fn[X_SetBounds], b, size);
+	if (!has_id(b, MADE_ID) || (hr_t)CALL(X_AddChild, column, b) < 0)
+	{
+		CALL(X_Destroy, b);
+		logs("could not add a button", column);
+		return 0;
+	}
+	visual = 0;
+	if ((hr_t)CALL(X_GetVisual, b, P(&visual)) < 0 || !visual)
+		CALL(X_AttachVisual, b);
+	logs("made a button", b);
+	return b;
+}
+
+/* A column with more rows than fit follows the selected row. The Guide never
+ * needs this itself; Proto's extra row and ours do when signed in. */
+static float g_scroll[4], g_top[4];
+
+static void scroll(int i)
+{
+	const xobj column = g_columns[i], last = end_row(column, 1), ours = our_button(column);
+	const float height = 200; /* of the Settings tab, in every guide that has one */
+	float row = 0, to = g_scroll[i];
+	vec3 pos, at;
+	int guard = 32;
+	if (!last || !ours || find_child(column, BLADES_NEIGHBOUR_ID) || (hr_t)CALL(X_GetPos, ours, P(&pos)) < 0 ||
+		(hr_t)CALL(X_GetPos, last, P(&at)) < 0)
+		return;
+	row = pos.y - at.y;
+	if (!(row > 4 && row < 100) || (to == 0 && pos.y + row <= height))
+		return;
+	for (xobj c = first_child(column); c && guard--; c = next_of(c))
+	{
+		if (!is_row(c) || !shown(c) || !CALL(X_HasFocus, c) || (hr_t)CALL(X_GetPos, c, P(&pos)) < 0)
+			continue;
+		if (pos.y + row > to + height)
+			to = pos.y + row - height;
+		if (pos.y < to)
+			to = pos.y;
+		break;
+	}
+	if ((hr_t)CALL(X_GetPos, column, P(&at)) < 0)
+		return;
+	if (g_scroll[i] == 0)
+		g_top[i] = at.y;
+	const float want = g_top[i] - to, off = at.y - want;
+	g_scroll[i] = to;
+	if (off > 0.1f || off < -0.1f)
+	{
+		at.y = want;
+		CALL(X_SetPos, column, P(&at));
+	}
 }
 
 u32 lm_on_scene(const wch *base, const wch *path, void *init, xobj *scene)
@@ -789,27 +911,41 @@ u32 lm_on_scene(const wch *base, const wch *path, void *init, xobj *scene)
 	LEAVE(4);
 	if (!g_ready || (hr_t)r < 0 || !scene || !*scene)
 		return r;
-	const xobj entry = find_deep(*scene, BUTTON_ID, 8);
-	const xobj column = entry ? parent_of(entry) : 0;
-	if (!column || !find_child(column, NEIGHBOUR_ID))
+	/* Settings tabs hold the spare button; the Blades guide has its Personal
+	 * Settings page instead. Other guides have a page like that too, but only
+	 * the Blades one has an artPanel. */
+	const xobj spare = find_deep(*scene, SPARE_ID, 8), off = find_deep(*scene, BLADES_NEIGHBOUR_ID, 8);
+	xobj column = spare ? parent_of(spare) : off ? parent_of(off) : 0, like = 0;
+	if (column)
+		like = spare ? find_child(column, NEIGHBOUR_ID) : find_child(column, L"artPanel") ? off : 0;
+	if (!like)
 	{
 		if (find_deep(*scene, NEIGHBOUR_ID, 8))
 			logs("a Settings tab has no spare button", *scene);
 		return r;
 	}
-	int slot = 0;
+	int slot = 0, known = 0;
 	for (int i = 3; i >= 0; i--)
 		if (!g_columns[i] || !CALL(X_IsValid, g_columns[i]))
 			slot = i;
 	for (int i = 0; i < 4; i++)
 		if (g_columns[i] == column)
-			slot = i;
+			slot = i, known = 1;
+	if (!known)
+	{
+		log_column(column);
+		/* A spare button that already shows is someone else's: Proto's own
+		 * menu is one. That stays as it is, and ours is a new one. */
+		if ((!spare || shown(spare)) && !find_child(column, MADE_ID) && !make_button(column, like))
+			return r;
+		g_scroll[slot] = 0;
+	}
 	g_columns[slot] = column;
+	const xobj entry = our_button(column);
 	const xobj label = find_deep(entry, LABEL_ID, 4);
 	CALLP(g_real_text, entry, P(CAPTION));
 	if (label)
 		CALLP(g_real_text, label, P(CAPTION));
-	log_column(column);
 	place(column);
 	return r;
 }
@@ -826,7 +962,7 @@ u32 lm_on_text(xobj o, const wch *text)
 
 u32 lm_on_message(xobj o, xmsg *m)
 {
-	if (!g_ready || !m->data || !has_id(o, BUTTON_ID) || !in_our_column(o))
+	if (!g_ready || !m->data || !is_our_button(o))
 	{
 		ENTER(1);
 		const u32 r = CALLP(lm_real_message, o, P(m));
@@ -837,6 +973,8 @@ u32 lm_on_message(xobj o, xmsg *m)
 	if (m->kind == XM_PRESS)
 	{
 		const u32 user = ((u8 *)m->data)[4];
+		/* Personal Settings is a page below the Blades guide's first one. */
+		g_two_deep = find_child(parent_of(o), BLADES_NEIGHBOUR_ID) != 0;
 		g_request = 1 + (user < 4 ? user : 0);
 		g_close_guide = 1;
 		m->handled = 1;
@@ -855,6 +993,15 @@ u32 lm_on_message(xobj o, xmsg *m)
 	return r;
 }
 
+/* Goes back one page, or closes the Guide, as B would. */
+static void press_back(u32 user)
+{
+	u16 b[4] = {0x5801, 0, 1, (u16)(user << 8)};
+	CALLP(g_real_input, P(b));
+	b[2] = 2;
+	CALLP(g_real_input, P(b));
+}
+
 u32 lm_on_input(u16 *key)
 {
 	ENTER(2);
@@ -862,12 +1009,8 @@ u32 lm_on_input(u16 *key)
 	LEAVE(2);
 	if (g_close_guide && key)
 	{
-		/* Close the Guide as B would, so the picker can open. */
-		u16 b[4] = {0x5801, 0, 1, key[3]};
 		g_close_guide = 0;
-		CALLP(g_real_input, P(b));
-		b[2] = 2;
-		CALLP(g_real_input, P(b));
+		press_back(key[3] >> 8);
 	}
 	return r;
 }
@@ -881,12 +1024,22 @@ u32 lm_on_frame(void)
 	 * is drawn until this returns. */
 	if (!g_ready)
 		return r;
+	if (g_back)
+	{
+		const u32 want = g_request;
+		g_back = 0;
+		if (want)
+			press_back(want - 1);
+	}
 	for (int i = 0; i < 4; i++)
 	{
 		if (!g_columns[i])
 			continue;
 		if (CALL(X_IsValid, g_columns[i]))
+		{
 			place(g_columns[i]);
+			scroll(i);
+		}
 		else
 			g_columns[i] = 0;
 	}

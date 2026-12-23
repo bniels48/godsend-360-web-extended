@@ -100,6 +100,26 @@ lm_call:
 	blr
 	.size lm_call, .-lm_call
 
+/* uint32_t lm_call_size(void *fn, uint32_t obj, const float *size) */
+	.section .text.lm_call_size, "ax", @progbits
+	.globl lm_call_size
+	.type lm_call_size, @function
+	.balign 4
+lm_call_size:
+	stwu 1, -0x80(1)
+	mflr 0
+	stw 0, 0x84(1)
+	mtctr 3
+	mr 3, 4
+	lfs 1, 0(5)
+	lfs 2, 4(5)
+	bctrl
+	lwz 0, 0x84(1)
+	mtlr 0
+	addi 1, 1, 0x80
+	blr
+	.size lm_call_size, .-lm_call_size
+
 /* Room for the moved instructions of each hooked function. */
 	.section .text.lm_trampolines, "ax", @progbits
 	.globl lm_trampolines
