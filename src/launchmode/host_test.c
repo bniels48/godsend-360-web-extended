@@ -17,7 +17,8 @@ static int g_fail, g_checks;
 /* ---- files ---- */
 static struct file { char name[96]; char data[0x10000]; size_t n; int used; } g_files[24];
 static int g_break_write; /* fail the Nth write from now */
-static int g_dir_pos;
+static int g_dir_pos, g_pool, g_locked;
+static char g_pool_mem[3 * FILE_MAX];
 
 static struct file *find(const char *n)
 {
@@ -85,6 +86,8 @@ static u32 fake(int f, const u32 *a)
 	case K_KeDelay: return 0;
 	case K_HalReturnToFirmware: CHECK(a[0] == 1); g_reboots++; return 0;
 	case K_NtClose: return 0;
+	case K_Alloc: CHECK(!g_pool && a[2] == 2); g_pool++; return (u32)(uintptr_t)memset(g_pool_mem, 0xAA, sizeof g_pool_mem);
+	case K_Free: g_pool--; return 0;
 	case K_NtCreateFile:
 	{
 		kattr *oa = PTR(2);
@@ -103,6 +106,8 @@ static u32 fake(int f, const u32 *a)
 			return 0xC0000034;
 		}
 		struct file *f = find(n);
+		if (g_locked && strstr(n, "settings.db"))
+			return 0xC0000043; /* Aurora is running */
 		if (a[7] == 5)
 		{
 			f = put_file(n, "");
@@ -173,7 +178,6 @@ static u32 fake(int f, const u32 *a)
 			res[0] = g_script[i] < 0 ? 0 : (u32)g_script[i];
 		return 997;
 	}
-	case X_TickCount: { static u32 t; return t += 200; }
 	case X_IsValid: return (u32)g_obj[a[0]].alive;
 	case X_GetId: *(const wch **)PTR(1) = g_obj[a[0]].id; return 0;
 	case X_Parent: *(u32 *)PTR(1) = (u32)g_obj[a[0]].parent; return 0;
@@ -195,6 +199,8 @@ static u32 fake(int f, const u32 *a)
 	case X_SetText: g_obj[a[0]].text = PTR(1); return 0;
 	case X_Input: g_keys_sent++; return 0;
 	case X_Frame: return 0;
+	case X_Nav: return 777;
+	case X_Outer: return a[0];
 	case X_Scene: *(u32 *)PTR(3) = (u32)g_scene_root; return 0;
 	case X_Message:
 	{
@@ -209,8 +215,18 @@ static u32 fake(int f, const u32 *a)
 	exit(1);
 }
 
+#define INNER 1000
 u32 lm_call(void *fn, const u32 *args, int count)
 {
+	u32 outer[10];
+	const int id = (int)(uintptr_t)fn - 1;
+	if (id >= K_COUNT && id != X_MsgBox && id != X_Scene && id != X_Input && id != X_Frame)
+	{
+		memcpy(outer, args, sizeof outer);
+		if (outer[0] > INNER && outer[0] < 2 * INNER)
+			outer[0] -= INNER;
+		args = outer;
+	}
 	static const u8 argc[F_COUNT] = {[K_NtCreateFile] = 9, [K_NtQueryDir] = 9, [K_NtRead] = 8, [K_NtWrite] = 8, [X_MsgBox] = 9, [X_GetId] = 2, [X_Scene] = 4};
 	const int f = (int)(uintptr_t)fn - 1;
 	if (argc[f])
@@ -225,7 +241,8 @@ void lm_hook_message(void) {}
 void lm_hook_text(void) {}
 void lm_hook_input(void) {}
 void lm_hook_frame(void) {}
-u32 lm_trampolines[5][32];
+void lm_hook_nav(void) {}
+u32 lm_trampolines[6][32];
 
 #define B "\xef\xbb\xbf"
 #define INI(d) B d "Default = \r\nplugin4 = Hdd:\\xbdm.xex\r\nplugin5 = \r\n"
@@ -259,6 +276,7 @@ static void test_menu(void)
 	CHECK(g_btns[2] == 2 && !strcmp(g_btn[2][0], "Yes") && !strcmp(g_btn[2][1], "No"));
 	CHECK(is("launch.ini", LIVE("NXE_Mode.ini", "; godsend-relive-theme: NXE\r\n")));
 	CHECK(is("launch.ini.bak", LIVE("kids_mode.ini", "")));
+	CHECK(is("LaunchMode.guard", "0"));
 	CHECK(is("ReLive.ini", "[User Interface]\r\nDefault Theme = NXE\r\nx = 1\r\n"));
 
 	/* The last page holds one mode and wraps; No does not restart. */
@@ -326,6 +344,20 @@ static void test_lock(void)
 	SCRIPT(2, 0); /* wrong */
 	run_menu(0);
 	CHECK(g_script_i == 2 && strstr(g_text[1], "not right"));
+	/* While Aurora runs the file is locked and the boot-time copy is used. */
+	g_boot_found = read_passcode(&g_boot_code);
+	g_locked = 1;
+	SCRIPT(1, -1);
+	run_menu(0);
+	CHECK(g_script_i == 2 && !strncmp(g_text[1], "Current mode", 12));
+	SCRIPT(2, 0);
+	run_menu(0);
+	CHECK(strstr(g_text[1], "not right"));
+	g_boot_found = -1; /* and if that failed too, it stays locked */
+	SCRIPT(0);
+	run_menu(0);
+	CHECK(g_script_i == 1 && strstr(g_text[0], "stays locked"));
+	g_locked = 0;
 	SCRIPT(-1); /* B */
 	run_menu(0);
 	CHECK(g_script_i == 1);
@@ -350,6 +382,7 @@ static void test_guide(void)
 	const int kinect = add(g_scene_root, L"btnKinectTuner", 1, 66);
 	const int off = add(g_scene_root, L"btnShutdown", 1, 94);
 	const int ours = add(g_scene_root, L"btnXamShutdown", 0, 300);
+	add(g_scene_root, L"Backdrop", 1, 1e30f); /* not a row */
 	const int visual = add(ours, L"XuiButtonGuide", 1, 0);
 	const int label = add(visual, L"text_Label", 1, 0);
 	const int other = add(add(off, L"XuiButtonGuide", 1, 0), L"text_Label", 1, 0);
@@ -395,6 +428,26 @@ static void test_guide(void)
 	lm_on_input(key);
 	CHECK(g_keys_sent == 4);
 
+	/* A row the Guide threw off screen comes back, with ours below it. */
+	g_obj[off].y = 1.7e35f;
+	lm_on_frame();
+	CHECK(g_obj[off].y == 66 && g_obj[ours].y == 94);
+
+	/* Without a Kinect row, Turn Off Console is never where the Guide says. */
+	g_obj[kinect].id[3] = 'X';
+	for (float junk = -40; junk < 300; junk += 34)
+	{
+		g_obj[off].y = junk;
+		lm_on_frame();
+		CHECK(g_obj[off].y == 66 && g_obj[ours].y == 94);
+	}
+
+	/* The D-pad reaches ours and comes back; the rest is the Guide's. */
+	CHECK(lm_on_nav((u32)off, 1, 0, 1) == (u32)ours && lm_on_nav((u32)ours, 0, 0, 1) == (u32)off);
+	CHECK(lm_on_nav(INNER + (u32)off, 1, 0, 1) == (u32)ours && lm_on_nav(INNER + (u32)ours, 0, 0, 1) == (u32)off);
+	CHECK(g_obj[lm_on_nav((u32)ours, 1, 0, 1)].y == 10);
+	CHECK(lm_on_nav((u32)off, 0, 0, 1) == 777 && lm_on_nav((u32)ours, 2, 0, 1) == 777);
+
 	/* A closed Guide is forgotten. */
 	for (int i = 1; i <= g_obj_n; i++)
 		g_obj[i].alive = 0;
@@ -414,7 +467,8 @@ static void test_hook(void)
 	static u32 frame[4] = {0x7d8802a6, 0x4bf5302d, 0x9421ff60, 0x3d6081ad};
 	static u32 chained[4] = {0x3d609091, 0x396bfc10, 0x7d6903a6, 0x4e800420};
 	static u32 cond[4] = {0x2f030000, 0x419a0040, 0x7d8802a6, 0x9421ff60};
-	static u32 ret[4] = {0x38600000, 0x4e800020, 0, 0};
+	static u32 ret[4] = {0x38600000, 0x4e800421, 0, 0};
+	static u32 nav[4] = {0x7cc73378, 0x2b030000, 0x409a0008, 0x4e800020};
 	const u32 back = P(frame + 4), bl = P(&frame[1]) + 0xfff5302c, dest = P(&cond[1]) + 0x40;
 	u32 *t = hook(frame, lm_hook_frame, 0);
 	CHECK(t[0] == 0x7d8802a6 && t[1] == (0x3c000000 | bl >> 16) && t[2] == (0x60000000 | (bl & 0xffff)) && t[3] == 0x7c0903a6 && t[4] == 0x4e800421);
@@ -425,6 +479,8 @@ static void test_hook(void)
 	CHECK(existing_jump(t) == 0x9090fc10 && existing_jump(chained) == P(lm_hook_scene));
 	t = hook(cond, lm_hook_text, 2);
 	CHECK(t && t[1] == 0x419a0008 && t[2] == 0x48000014 && t[3] == (0x3c000000 | dest >> 16) && t[7] == 0x7d8802a6);
+	t = hook(nav, lm_hook_nav, 4);
+	CHECK(t && t[2] == 0x409a0008 && t[3] == 0x48000014 && t[4] == (0x3c000000 | P(nav + 4) >> 16) && t[8] == 0x4e800020);
 	CHECK(!hook(ret, lm_hook_text, 3) && ret[0] == 0x38600000);
 }
 
@@ -433,7 +489,7 @@ static void *all(void *x)
 	for (int i = 0; i < F_COUNT; i++)
 		g_fn[i] = (void *)(uintptr_t)(i + 1);
 	lm_real_message = g_fn[X_Message], g_real_scene = g_fn[X_Scene], g_real_text = g_fn[X_SetText];
-	g_real_input = g_fn[X_Input], g_real_frame = g_fn[X_Frame];
+	g_real_input = g_fn[X_Input], g_real_frame = g_fn[X_Frame], g_real_nav = g_fn[X_Nav];
 	g_ready = 1;
 	test_menu();
 	test_lock();
@@ -453,6 +509,7 @@ int main(int argc, char **argv)
 	if (stack == MAP_FAILED || pthread_attr_setstack(&a, stack, 1 << 20) || pthread_create(&t, &a, all, NULL))
 		return 2;
 	pthread_join(t, NULL);
+	CHECK(!g_pool);
 	printf("%d checks, %d failed\n", g_checks, g_fail);
 	return g_fail != 0;
 }

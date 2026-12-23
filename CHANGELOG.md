@@ -14,7 +14,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the Settings tab of the Xbox Guide. It lists the profiles in
   `Hdd:\launch_ini\`, applies one the same way the launch.ini manager does, and
   offers to restart (Yes is the default). Leaving a profile whose name starts
-  with "Kids" takes Aurora's parental-control passcode, if one is set.
+  with "Kids" takes Aurora's parental-control passcode, if one is set. In
+  ReLive's NXE theme it also puts Turn Off Console, which that theme loses, back
+  in the list.
 - Applying a profile keeps the plugin in a free plugin slot when
   `Hdd:\LaunchMode.xex` is on the console, and warns if all five are taken.
 

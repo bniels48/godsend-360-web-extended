@@ -33,6 +33,7 @@
 	lm_entry lm_hook_text, lm_on_text
 	lm_entry lm_hook_input, lm_on_input
 	lm_entry lm_hook_frame, lm_on_frame
+	lm_entry lm_hook_nav, lm_on_nav
 	lm_entry lm_hook_message_slow, lm_on_message
 
 /*
@@ -104,7 +105,7 @@ lm_call:
 	.globl lm_trampolines
 	.balign 128
 lm_trampolines:
-	.rept 5 * 32
+	.rept 6 * 32
 	nop
 	.endr
 
