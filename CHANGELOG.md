@@ -7,6 +7,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.20.1] - 2026-12-25
+
+### Added
+- Pull down from the top of any page on a phone to reload it, for the
+  installed home screen web app, which has no reload button. It does not fire
+  inside a list that is scrolled down, in a text box or with a dialog open.
+
+---
+
 ## [2.20.0] - 2026-12-25
 
 ### Added

@@ -10,6 +10,7 @@ import { IsoUpload, WaitingQueue, Wishlist, useScheduler } from './queue'
 import { ServerTools } from './settings-tools'
 import { ServerLogs } from './logs'
 import { SalviaManagement } from './salvia'
+import { PullToRefresh } from './pull-refresh'
 import { LaunchIniManager } from './launchini'
 import { DLXB_SETTING_EVENT, getWebUISettings, saveWebUISettings } from './api'
 
@@ -443,7 +444,7 @@ export default function App() {
         ? { label: t('xboxUnavailable'), className: 'error' }
         : { label: t('xboxNotConfigured'), className: '' }
 
-  return <div className="app-shell">
+  return <div className="app-shell"><PullToRefresh />
     {mobileMenuOpen && <button className="mobile-nav-backdrop" aria-label={t('closeNavigation')} onClick={() => { setMobileMenuOpen(false); menuButton.current?.focus() }} />}
     <aside ref={sidebar} className={mobileMenuOpen ? 'rail open' : 'rail'} id="main-sidebar" role={mobileMenuOpen ? 'dialog' : undefined} aria-modal={mobileMenuOpen || undefined} aria-label={mobileMenuOpen ? t('mainNavigation') : undefined}>
       <div className="rail-head"><div className="brand"><div className="brand-symbol">G<span>·</span></div><div className="brand-copy"><strong>GODsend</strong><small>{t('brandDescriptor')}</small></div></div><button ref={closeMenuButton} className="rail-close icon-button" aria-label={t('closeNavigation')} onClick={() => { setMobileMenuOpen(false); menuButton.current?.focus() }}>×</button></div>
