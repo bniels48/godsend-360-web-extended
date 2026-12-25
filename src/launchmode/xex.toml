@@ -2,7 +2,8 @@
 # what DashLaunch loads. It must sit in 0x90000000-0x91FFFFFF: the kernel
 # unmaps 0x92000000-0x9FFFFFFF (and 0x82000000-0x8BFFFFFF) whenever a title
 # ends, and a plugin there freezes the console as the dashboard starts.
-# 0x91D00000 is clear of the system modules and plugins seen on a console.
-load_address = 0x91d00000
+# 0x91CE0000 is clear of the system modules and plugins seen on a console, and
+# ends below 0x91D00000, where AnyLink 360 loads.
+load_address = 0x91ce0000
 module_flags = ["DLL"]
 version = "1.0.0.0"

@@ -114,3 +114,9 @@ button,input,select{color:inherit}
   .rail-status small{display:none}
   .job-actions .button{min-height:42px;flex:1}
 }
+
+.salvia-layout{display:grid;grid-template-columns:270px minmax(0,1fr);gap:20px;margin-top:20px;align-items:start}
+.salvia-list{max-height:65vh;overflow:auto}.salvia-list button{width:100%;display:flex;justify-content:space-between;gap:10px;padding:11px 18px;border:0;border-bottom:1px solid #29393d;background:none;text-align:left;font-size:12px}.salvia-list button:hover{color:var(--lime)}.salvia-list button.current{background:color-mix(in srgb,var(--lime) 12%,#11181c);color:var(--lime)}.salvia-list small{color:var(--muted)}
+.salvia-picker{display:none;padding:14px 16px}.salvia-picker select{width:100%;min-height:44px;background:#0f191c;border:1px solid #425254;border-radius:3px;padding:0 10px}
+.salvia-layout h2{margin:0;font-size:17px}.salvia-buttons{display:flex;gap:10px;align-items:center}.salvia-files .file-row{grid-template-columns:26px minmax(0,1fr) 80px auto}.salvia-files .file-head{grid-template-columns:26px minmax(0,1fr) 80px 110px}.salvia-name{overflow-wrap:anywhere;padding:8px 0}
+@media(max-width:700px){.salvia-layout{grid-template-columns:minmax(0,1fr)}.salvia-list{display:none}.salvia-picker{display:block}.salvia-files .file-row{grid-template-columns:26px minmax(0,1fr) auto}.salvia-files .file-row>.salvia-buttons{display:flex;grid-column:2/-1;gap:22px;padding-bottom:8px}.salvia-files .file-head>:last-child{display:none}.salvia-files .file-row .text-button{min-height:36px}}

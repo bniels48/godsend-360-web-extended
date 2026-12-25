@@ -10,6 +10,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- Salvia Library page: the games in Salvia's roms folder on the Xbox, by system.
+  Finds the folder by itself or takes a path, shows counts, and adds (from the
+  browser), renames and deletes games. Only file types the chosen system plays
+  are accepted. Saves are never touched.
 - Delete button on each Xbox Library game. After a confirmation it removes the
   game's folder on its drive plus that title's DLC (`00000002`) and title
   updates (`000B0000`) on every drive. Saves are never touched. Multi-disc
@@ -19,6 +23,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them from its database (`/webui/xbox/game/deleted`, MCP `xbox_game_deleted`).
   A new transfer for the title, or a row Aurora added after the delete, shows
   again.
+
+---
+
+## [2.19.1] - 2026-12-23
+
+### Fixed
+- LaunchMode loads at 0x91CE0000 instead of 0x91D00000, the address AnyLink 360
+  uses. The two can now be loaded together.
 
 ---
 
