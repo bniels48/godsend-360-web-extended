@@ -23,7 +23,8 @@ export function PullToRefresh() {
   const distance = useRef(0)
 
   useEffect(() => {
-    if (!('ontouchstart' in window)) return
+    // The GODsend iOS app has its own native pull-to-reload.
+    if (!('ontouchstart' in window) || /GODsendiOS\//.test(navigator.userAgent)) return
     const down = (event: TouchEvent) => {
       if (event.touches.length !== 1 || window.scrollY > 0 || insideScrolled(event.target) || document.querySelector('[role="dialog"]')) { start.current = null; return }
       start.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }

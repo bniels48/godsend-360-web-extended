@@ -7,6 +7,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.20.2] - 2026-12-25
+
+### Changed
+- The page's pull-to-reload steps aside inside the GODsend iOS app (user agent
+  `GODsendiOS/<version>`), which has its own native one.
+
+---
+
 ## [2.20.1] - 2026-12-25
 
 ### Added
