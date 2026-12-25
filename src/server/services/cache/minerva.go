@@ -77,10 +77,10 @@ func (s *MinervaService) LoadCacheFromDisk(platform string) bool {
 
 	s.App.MinervaEntryMapMu.Lock()
 	for k, v := range mc.Entries {
-		s.App.MinervaEntryMap[k] = v
+		s.App.MinervaEntryMap[entryKey(platform, k)] = v
 		if dk := strings.ToLower(helpers.DecodeMinervaName(k)); dk != k {
-			if _, taken := s.App.MinervaEntryMap[dk]; !taken {
-				s.App.MinervaEntryMap[dk] = v
+			if _, taken := s.App.MinervaEntryMap[entryKey(platform, dk)]; !taken {
+				s.App.MinervaEntryMap[entryKey(platform, dk)] = v
 			}
 		}
 	}
@@ -296,7 +296,7 @@ func (s *MinervaService) Build(platform string) {
 
 	s.App.MinervaEntryMapMu.Lock()
 	for k, v := range newEntries {
-		s.App.MinervaEntryMap[k] = v
+		s.App.MinervaEntryMap[entryKey(platform, k)] = v
 	}
 	s.App.MinervaEntryMapMu.Unlock()
 
@@ -311,6 +311,10 @@ func (s *MinervaService) Build(platform string) {
 // Returns the entry and true if found, or false if not found.
 func (s *MinervaService) FindEntry(gameName, platform string) (models.MinervaEntry, bool) {
 	keys := MinervaLookupKeys(gameName)
+	scope := entryKey(platform, "")
+	for i := range keys {
+		keys[i] = scope + keys[i]
+	}
 
 	s.App.MinervaEntryMapMu.RLock()
 	for _, key := range keys {
@@ -327,6 +331,17 @@ func (s *MinervaService) FindEntry(gameName, platform string) (models.MinervaEnt
 	lowerDec := strings.ToLower(decName)
 	baseName := strings.ToLower(strings.SplitN(decName, " (", 2)[0])
 	for k, e := range s.App.MinervaEntryMap {
+		// Salvia sets are scoped by platform so the same name on two systems
+		// (Tetris on Game Boy and NES) never crosses over. Xbox sets keep their
+		// old unscoped keys.
+		if scope != "" {
+			if !strings.HasPrefix(k, scope) {
+				continue
+			}
+			k = k[len(scope):]
+		} else if strings.Contains(k, "\x00") {
+			continue
+		}
 		kDec := helpers.DecodeMinervaName(k)
 		if strings.Contains(strings.ToLower(kDec), lowerDec) {
 			s.App.MinervaEntryMapMu.RUnlock()
@@ -363,4 +378,13 @@ func MinervaLookupKeys(name string) []string {
 		return []string{raw}
 	}
 	return []string{raw, dec}
+}
+
+// entryKey scopes a Minerva entry key to its platform for Salvia sets, whose
+// game names repeat across systems. Xbox platforms keep plain keys.
+func entryKey(platform, key string) string {
+	if app.IsSalviaPlatform(platform) {
+		return platform + "\x00" + key
+	}
+	return key
 }

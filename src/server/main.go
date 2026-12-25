@@ -74,7 +74,7 @@ func main() {
 
 	// ── Banner ──────────────────────────────────────────────────────
 	fmt.Println("╔══════════════════════════════════════════╗")
-	fmt.Println("║    GODSend Backend Server v2.19.1        ║")
+	fmt.Println("║    GODSend Backend Server v2.20.0        ║")
 	fmt.Println("║  ISO + XEX + XBLA + DLC + ROMs (EdgeEmu) ║")
 	fmt.Println("╚══════════════════════════════════════════╝")
 	fmt.Printf("[INFO] Copy Buffer: %d MB | Serve Buffer: %d KB | FTP Buffer: %d MB\n",
@@ -122,6 +122,13 @@ func main() {
 			}(mp, minervaDelay)
 			minervaDelay += 1200 * time.Millisecond
 		}
+	}
+
+	// Salvia's Minerva sets load from disk only; each builds the first time
+	// its system is opened in Salvia Management.
+	app.LoadSalviaRoots(a.ToolsDir)
+	for _, src := range app.SalviaSources {
+		minervaSvc.LoadCacheFromDisk(src.Platform)
 	}
 
 	// dlxbgame.com cache (bundled scrape; refresh from Settings or /cache-refresh)

@@ -52,6 +52,13 @@ and the server handles the rest.
 - **Job queue.** Downloads, conversions and transfers in one list with speed and
   progress. Pause, resume or cancel each download. Remove finished or stuck jobs.
 
+## Salvia
+
+- **Salvia Management** page for the Salvia libretro frontend on the console, with three tabs.
+- **Games**: the games in Salvia's roms folder by system; add, rename and delete them, and get games for each system from its Minerva Archive No-Intro or Redump set straight into the right folder.
+- **Saves**: saves and save states per core, to download, restore or delete.
+- **Cheats**: `.cht` files per core, to add or delete.
+
 ## DLC and title updates
 
 Type a game name and pick it from the suggestions. The server lists what is

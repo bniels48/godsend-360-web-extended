@@ -9,7 +9,7 @@ import { ContentManager, FtpManager, IsoTools, SaveManager, XboxLibrary } from '
 import { IsoUpload, WaitingQueue, Wishlist, useScheduler } from './queue'
 import { ServerTools } from './settings-tools'
 import { ServerLogs } from './logs'
-import { SalviaLibrary } from './salvia'
+import { SalviaManagement } from './salvia'
 import { LaunchIniManager } from './launchini'
 import { DLXB_SETTING_EVENT, getWebUISettings, saveWebUISettings } from './api'
 
@@ -453,7 +453,7 @@ export default function App() {
         <button className={page === 'queue' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('queue')}><span className="nav-glyph">◷</span>{t('queue')} {activeJobs + waitingCount > 0 && <span className="nav-count">{activeJobs + waitingCount}</span>}</button>
         <button className={page === 'wishlist' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('wishlist')}><span className="nav-glyph">☆</span>{t('wishlist')} {scheduler.state.wishlist.length > 0 && <span className="nav-count">{scheduler.state.wishlist.length}</span>}</button>
         <button className={page === 'library' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('library')}><span className="nav-glyph">◉</span>{t('xboxLibrary')}</button>
-        <button className={page === 'salvia' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('salvia')}><span className="nav-glyph">◍</span>{t('salviaLibrary')}</button>
+        <button className={page === 'salvia' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('salvia')}><span className="nav-glyph">◍</span>{t('salviaManagement')}</button>
         <button className={page === 'ftp' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('ftp')}><span className="nav-glyph">▦</span>{t('ftpManager')}</button>
         <button className={page === 'content' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('content')}><span className="nav-glyph">+</span>{t('content')}</button>
         <button className={page === 'saves' ? 'nav-item current' : 'nav-item'} onClick={() => setPage('saves')}><span className="nav-glyph">◫</span>{t('saves')}</button>
@@ -482,7 +482,7 @@ export default function App() {
     </aside>
 
     <main className="main-content">
-      <header className="topbar"><div className="topbar-start"><button ref={menuButton} className="mobile-menu-button" aria-label={t('openNavigation')} aria-expanded={mobileMenuOpen} aria-controls="main-sidebar" onClick={() => setMobileMenuOpen(true)}><span aria-hidden="true">☰</span></button><span>GODsend / {t(page === 'catalog' ? 'catalog' : page === 'queue' ? 'queue' : page === 'wishlist' ? 'wishlist' : page === 'library' ? 'xboxLibrary' : page === 'salvia' ? 'salviaLibrary' : page === 'ftp' ? 'ftpManager' : page === 'content' ? 'content' : page === 'saves' ? 'saves' : page === 'iso' ? 'isoTools' : page === 'logs' ? 'serverLogs' : page === 'launchini' ? 'launchIniNav' : 'connection')}</span></div><div className="topbar-right"><label className="language-control"><span>{t('language')}</span><select aria-label={t('language')} value={language} onChange={event => setLanguage(event.target.value as 'en' | 'pt-BR')}><option value="en">EN</option><option value="pt-BR">PT-BR</option></select></label><span className="server-label">{t('backend')}</span><span className={config ? 'server-pill online' : 'server-pill'}>{config ? t('online') : t('offline')}</span></div></header>
+      <header className="topbar"><div className="topbar-start"><button ref={menuButton} className="mobile-menu-button" aria-label={t('openNavigation')} aria-expanded={mobileMenuOpen} aria-controls="main-sidebar" onClick={() => setMobileMenuOpen(true)}><span aria-hidden="true">☰</span></button><span>GODsend / {t(page === 'catalog' ? 'catalog' : page === 'queue' ? 'queue' : page === 'wishlist' ? 'wishlist' : page === 'library' ? 'xboxLibrary' : page === 'salvia' ? 'salviaManagement' : page === 'ftp' ? 'ftpManager' : page === 'content' ? 'content' : page === 'saves' ? 'saves' : page === 'iso' ? 'isoTools' : page === 'logs' ? 'serverLogs' : page === 'launchini' ? 'launchIniNav' : 'connection')}</span></div><div className="topbar-right"><label className="language-control"><span>{t('language')}</span><select aria-label={t('language')} value={language} onChange={event => setLanguage(event.target.value as 'en' | 'pt-BR')}><option value="en">EN</option><option value="pt-BR">PT-BR</option></select></label><span className="server-label">{t('backend')}</span><span className={config ? 'server-pill online' : 'server-pill'}>{config ? t('online') : t('offline')}</span></div></header>
       {notice && <div className="toast" role="status">{t(notice)}</div>}
       {Boolean(serverError) && <div className="server-alert" role="alert">{t('serverUnavailable', { error: message(serverError, t) })} <button onClick={refreshConfig}>{t('tryAgain')}</button></div>}
 
@@ -510,7 +510,7 @@ export default function App() {
       {page === 'wishlist' && <Wishlist scheduler={scheduler} xboxIp={xboxIp} />}
 
       {page === 'library' && <XboxLibrary xboxIp={xboxIp} onOpenContent={game => { setLibrarySelection(game); setPage('content') }} onOpenSaves={game => { setLibrarySelection(game); setPage('saves') }} />}
-      {page === 'salvia' && <SalviaLibrary key={xboxIp} xboxIp={xboxIp} />}
+      {page === 'salvia' && <SalviaManagement key={xboxIp} xboxIp={xboxIp} />}
       {page === 'ftp' && <FtpManager xboxIp={xboxIp} />}
       {page === 'content' && <ContentManager key={librarySelection?.contentId || 'manual'} xboxIp={xboxIp} drive={librarySelection?.sourceDrive || config?.default_drive || 'Hdd1:'} initialTitleId={librarySelection?.titleId} initialGameName={librarySelection?.name} />}
       {page === 'saves' && <SaveManager key={librarySelection?.contentId || 'manual'} xboxIp={xboxIp} drive={librarySelection?.sourceDrive || config?.default_drive || 'auto'} initialTitleId={librarySelection?.titleId} initialGameName={librarySelection?.name} />}

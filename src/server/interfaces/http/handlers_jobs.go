@@ -205,10 +205,12 @@ func (d *Deps) handleTrigger(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		if _, hasMinervaPage := app.MinervaPageURLs[platform]; hasMinervaPage {
 			if mEntry, ok := d.Minerva.FindEntry(gameName, platform); ok {
 				d.App.Logf("TRIGGER: Minerva source for '%s' (%s)", gameName, platform)
-				switch platform {
-				case "digital", "xbla", "dlc", "xblig":
+				switch {
+				case app.IsSalviaPlatform(platform):
+					launcher(func() { d.Pipeline.ProcessMinervaSalvia(gameName, mEntry, platform) })
+				case platform == "digital" || platform == "xbla" || platform == "dlc" || platform == "xblig":
 					launcher(func() { d.Pipeline.ProcessMinervaDigital(gameName, mEntry, platform) })
-				case "games":
+				case platform == "games":
 					launcher(func() { d.Pipeline.ProcessMinervaGenericGame(gameName, mEntry) })
 				default: // xbox360, xbox
 					launcher(func() { d.Pipeline.ProcessMinervaGame(gameName, mEntry, platform) })
@@ -224,8 +226,9 @@ func (d *Deps) handleTrigger(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		}
 	}
 
-	// source=="minerva" but platform has no Minerva page - treat as not found
-	if source == "minerva" {
+	// source=="minerva" but platform has no Minerva page - treat as not found.
+	// Salvia systems only come from Minerva.
+	if source == "minerva" || app.IsSalviaPlatform(platform) {
 		d.App.LogStatus(gameName, "Error", "Not found in Minerva Archive")
 		jsonSuccess(w, map[string]string{"status": "minerva_unavailable", "message": "Game not found in Minerva Archive."})
 		return

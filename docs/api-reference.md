@@ -38,6 +38,10 @@ The backend listens on port `8080` by default (configurable via Electron `Backen
 | POST | `/launchini/save` | Save a profile (or the live launch.ini when `name` is empty); `overwrite` required to replace |
 | POST | `/launchini/apply` | Replace launch.ini with a profile, keep `launch.ini.bak`, optionally set the ReLive theme |
 | POST | `/launchini/delete` | Delete a profile |
+| POST | `/webui/xbox/game/delete` | Delete an installed game plus its DLC and title updates (saves kept) |
+| GET | `/webui/xbox/game/deleted` | Deleted games Aurora has not dropped yet |
+| GET | `/webui/salvia/sources` | Minerva sets per Salvia roms folder, with cache state |
+| POST | `/webui/salvia/root` | Remember Salvia's roms folder for an Xbox (`ip`, `path`) |
 | POST | `/tools/probe-iso` | Probe ISO disc metadata (title ID, media ID, disc number) without converting |
 | POST | `/tools/iso2god` | Convert a local ISO file to Games on Demand format |
 | POST | `/tools/iso2xex` | Convert a local ISO file to XEX folder format |

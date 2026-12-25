@@ -585,6 +585,13 @@ export async function browse(platform: string, source: Source): Promise<BrowseRe
   return { games: body.split('|').map(name => name.trim()).filter(Boolean) }
 }
 
+export type SalviaSource = { platform: string; name: string; folder: string; set: string; disc: boolean; state: string; games: number }
+export async function getSalviaSources(): Promise<SalviaSource[]> {
+  const data = await (await request('/webui/salvia/sources')).json() as { sources?: SalviaSource[] }
+  return Array.isArray(data.sources) ? data.sources : []
+}
+export async function setSalviaRoot(ip: string, path: string): Promise<void> { await jsonRequest('/webui/salvia/root', { ip, path }) }
+
 export async function getRomSystems(): Promise<Array<{ id: string; name: string }>> {
   const data = await (await request('/webui/rom-systems')).json() as { systems?: Array<{ id: string; name: string }> }
   return Array.isArray(data.systems) ? data.systems.filter(item => typeof item.id === 'string' && typeof item.name === 'string') : []

@@ -226,6 +226,15 @@ func (d *Deps) handleCacheRefresh(w stdhttp.ResponseWriter, r *stdhttp.Request) 
 			go d.IA.Build(p)
 		}
 		for p := range app.MinervaPageURLs {
+			if app.IsSalviaPlatform(p) {
+				// Only Salvia systems someone has opened; there are dozens.
+				d.App.MinervaGameCacheMu.RLock()
+				used := len(d.App.MinervaGameCache[p]) > 0
+				d.App.MinervaGameCacheMu.RUnlock()
+				if !used {
+					continue
+				}
+			}
 			go d.Minerva.Build(p)
 		}
 		go d.Dlxb.Build()

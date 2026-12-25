@@ -7,13 +7,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [2.20.0] - 2026-12-25
 
 ### Added
-- Salvia Library page: the games in Salvia's roms folder on the Xbox, by system.
-  Finds the folder by itself or takes a path, shows counts, and adds (from the
-  browser), renames and deletes games. Only file types the chosen system plays
-  are accepted. Saves are never touched.
+- Salvia Management page, with Games, Saves and Cheats tabs.
+  - Games: the games in Salvia's roms folder on the Xbox, by system. Finds the
+    folder by itself or takes a path, shows counts, and adds (from the browser),
+    renames and deletes games. Only file types the chosen system plays are
+    accepted.
+  - Each system has a Minerva Archive section: search the No-Intro or Redump
+    set for it and GODsend downloads the game and sends it into that system's
+    folder. Cartridge games stay zipped; disc games are unpacked into a folder
+    per game. 34 sets feed 29 Salvia folders (Game Boy and Game Boy Color both
+    feed `gb`, for example). Systems Minerva has no collection torrent for
+    (FinalBurn Neo, MAME 2003, DOS, ScummVM, engine ports) have none.
+    Platforms are `salvia_<id>`; routes `/webui/salvia/sources` and
+    `/webui/salvia/root` (the roms folder per Xbox, kept in
+    `webui-salvia.json`). Salvia sets load lazily and only rebuild on "refresh
+    all" once opened.
+  - Saves: Salvia's saves and save states per core, to download, restore or
+    delete.
+  - Cheats: Salvia's `.cht` files per core, to add or delete.
+- Saturn in the Salvia system list.
 - Delete button on each Xbox Library game. After a confirmation it removes the
   game's folder on its drive plus that title's DLC (`00000002`) and title
   updates (`000B0000`) on every drive. Saves are never touched. Multi-disc
