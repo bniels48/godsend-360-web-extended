@@ -24,6 +24,9 @@ const (
 	rangeBlockMax = 16 << 20
 )
 
+// Unpacking a big 7z takes hundreds of MB of memory, so one at a time.
+var one7z = make(chan struct{}, 1)
+
 // File7z is one file in a 7z.
 type File7z struct {
 	Name string
@@ -69,6 +72,12 @@ func (s *Service) DownloadFrom7z(urlStr string, files map[string]string, name, r
 }
 
 func (s *Service) extractRemote7z(ctx context.Context, urlStr string, files map[string]string, name, ref string) error {
+	select {
+	case one7z <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-one7z }()
 	remote, archive, err := open7z(ctx, s.App, urlStr, name, ref)
 	if err != nil {
 		return err
