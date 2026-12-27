@@ -93,6 +93,13 @@ func (s *Service) ProcessMinervaSalvia(gameName string, entry models.MinervaEntr
 		s.App.LogStatus(gameName, "Error", fmt.Sprintf("Transfer: %v", err))
 		return
 	}
+	for _, u := range uploads {
+		var size int64
+		if info, err := os.Stat(u.Local); err == nil {
+			size = info.Size()
+		}
+		app.NotifyXboxPathWritten(xboxConn.IP, u.Remote, false, size)
+	}
 	s.App.LogStatus(gameName, "Ready", "In Salvia ("+src.Name+")")
 	s.App.Logf("=== Complete (Minerva Salvia): %s -> %s ===", gameName, dest)
 }

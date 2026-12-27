@@ -65,3 +65,34 @@ func NotifyWebUIFTPComplete(gameName, titleID, xboxIP string) {
 		}()
 	}
 }
+
+// XboxPathChange describes something written to a console by the server.
+type XboxPathChange struct {
+	IP   string
+	Path string // "/Drive/a/b" form
+	Dir  bool
+	Size int64
+}
+
+var xboxPathHooks struct {
+	sync.RWMutex
+	list []func(XboxPathChange)
+}
+
+// AddXboxPathHook registers a listener for files and folders the server puts
+// on a console. Hooks must not block or touch the console.
+func AddXboxPathHook(hook func(XboxPathChange)) {
+	xboxPathHooks.Lock()
+	xboxPathHooks.list = append(xboxPathHooks.list, hook)
+	xboxPathHooks.Unlock()
+}
+
+// NotifyXboxPathWritten tells listeners a file or folder landed on a console.
+func NotifyXboxPathWritten(ip, path string, dir bool, size int64) {
+	xboxPathHooks.RLock()
+	hooks := append([]func(XboxPathChange){}, xboxPathHooks.list...)
+	xboxPathHooks.RUnlock()
+	for _, hook := range hooks {
+		hook(XboxPathChange{IP: ip, Path: path, Dir: dir, Size: size})
+	}
+}

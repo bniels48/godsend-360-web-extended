@@ -584,6 +584,7 @@ func (m *Manager) doUpload(ip, localPath, remotePath string, j *ManagerJob) {
 		j.fail(err)
 		return
 	}
+	app.NotifyXboxPathWritten(ip, remotePath, info.IsDir(), info.Size())
 	j.done()
 }
 

@@ -117,6 +117,7 @@ func (d *Deps) NewRouter() *stdhttp.ServeMux {
 	mux.HandleFunc("/webui/xbox/game/delete", d.wrap(d.handleWebUIXboxGameDelete))
 	mux.HandleFunc("/webui/salvia/sources", d.wrap(d.handleWebUISalviaSources))
 	mux.HandleFunc("/webui/salvia/root", d.wrap(d.handleWebUISalviaRoot))
+	mux.HandleFunc("/webui/salvia/index", d.wrap(d.handleWebUISalviaIndex))
 	mux.HandleFunc("/webui/xbox/game/deleted", d.wrap(d.handleWebUIXboxGameDeleted))
 	mux.HandleFunc("/webui/retained", d.wrap(d.handleWebUIRetained))
 	mux.HandleFunc("/webui/retry-upload", d.wrap(d.handleWebUIRetryUpload))

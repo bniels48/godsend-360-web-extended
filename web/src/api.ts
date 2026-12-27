@@ -590,6 +590,15 @@ export async function getSalviaSources(): Promise<SalviaSource[]> {
   const data = await (await request('/webui/salvia/sources')).json() as { sources?: SalviaSource[] }
   return Array.isArray(data.sources) ? data.sources : []
 }
+export type SalviaIndex = {
+  root: string; known: boolean; scanned_at: number; age_seconds: number; stale: boolean
+  queued: boolean; scanning: boolean; error?: string; rev: number
+  folders?: Record<string, { scanned_at: number; entries: FtpEntry[] | null }>
+}
+/** Salvia's games, saves and cheats from the server's index. Never waits on the Xbox. */
+export async function getSalviaIndex(ip: string, options: { rev?: number; refresh?: boolean; folder?: string } = {}): Promise<SalviaIndex> {
+  return await (await request(query('/webui/salvia/index', { ip, rev: options.rev ? String(options.rev) : '', refresh: options.refresh ? '1' : '', folder: options.folder || '' }))).json() as SalviaIndex
+}
 export async function setSalviaRoot(ip: string, path: string): Promise<void> { await jsonRequest('/webui/salvia/root', { ip, path }) }
 
 export async function getRomSystems(): Promise<Array<{ id: string; name: string }>> {

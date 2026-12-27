@@ -130,3 +130,14 @@ func SalviaRoot(ip string) string {
 	defer salviaRootsMu.RUnlock()
 	return salviaRoots[ip]
 }
+
+// SalviaRoots returns a copy of the known roms folders by Xbox IP.
+func SalviaRoots() map[string]string {
+	salviaRootsMu.RLock()
+	defer salviaRootsMu.RUnlock()
+	out := make(map[string]string, len(salviaRoots))
+	for ip, root := range salviaRoots {
+		out[ip] = root
+	}
+	return out
+}

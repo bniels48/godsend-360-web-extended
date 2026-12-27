@@ -60,5 +60,8 @@ func (d *Deps) handleWebUISalviaRoot(w stdhttp.ResponseWriter, r *stdhttp.Reques
 		}
 	}
 	app.SetSalviaRoot(req.IP, req.Path)
+	if _, known := d.loadSalviaIndex(req.IP, req.Path); !known {
+		d.enqueueSalviaScan(req.IP, "", 0)
+	}
 	jsonSuccess(w, map[string]string{"state": "ok"})
 }

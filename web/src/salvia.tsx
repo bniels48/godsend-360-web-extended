@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { browse, deleteFtp, downloadBrowserFile, enqueueGame, ftpBatch, getDrives, getFtpJobs, getSalviaSources, listFtp, mkdirFtp, renameFtp, setSalviaRoot, uploadBrowserFiles, type FtpEntry, type FtpJob, type SalviaSource } from './api'
+import { browse, deleteFtp, downloadBrowserFile, enqueueGame, getDrives, getFtpJobs, getSalviaIndex, getSalviaSources, listFtp, mkdirFtp, renameFtp, setSalviaRoot, uploadBrowserFiles, type FtpEntry, type FtpJob, type SalviaIndex, type SalviaSource } from './api'
 import { useI18n } from './i18n'
 import { salviaFileName } from './salviaName'
 
@@ -95,6 +95,44 @@ async function findRoot(ip: string): Promise<string> {
 }
 
 type SubTab = 'games' | 'saves' | 'cheats'
+type SalviaFolders = Record<string, FtpEntry[]>
+type SalviaView = { status: SalviaIndex | null; folders: SalviaFolders | null; reload: (refresh?: string) => Promise<void> }
+
+/**
+ * Follows the server's index of Salvia's folders. The server reads the Xbox in
+ * the background, so this works the same while a transfer has it busy.
+ */
+function useSalviaIndex(ip: string, root: string): SalviaView {
+  const [status, setStatus] = useState<SalviaIndex | null>(null)
+  const [folders, setFolders] = useState<SalviaFolders | null>(null)
+  const rev = useRef(0)
+  const current = useRef('')
+  current.current = `${ip} ${root}`
+  const load = useCallback(async (refresh?: string) => {
+    const mine = `${ip} ${root}`
+    const next = await getSalviaIndex(ip, { rev: rev.current, refresh: refresh !== undefined, folder: refresh })
+    // An answer for a folder the page has moved on from, or one the server has not switched to yet.
+    if (current.current !== mine || next.root.toLowerCase() !== root.toLowerCase()) return
+    setStatus(next)
+    if (next.folders) { rev.current = next.rev; setFolders(Object.fromEntries(Object.entries(next.folders).map(([key, value]) => [key, value.entries || []]))) }
+  }, [ip, root])
+  const active = !status || status.queued || status.scanning
+  useEffect(() => { rev.current = 0; setStatus(null); setFolders(null) }, [ip, root])
+  useEffect(() => {
+    if (!ip || !root) return
+    const poll = () => { void load().catch(() => undefined) } // The main panel shows server errors.
+    poll()
+    const timer = window.setInterval(poll, active ? 2000 : 6000)
+    return () => window.clearInterval(timer)
+  }, [active, ip, load, root])
+  return { status, folders, reload: load }
+}
+
+function ago(seconds: number, t: ReturnType<typeof useI18n>['t']): string {
+  return seconds < 60 ? t('salviaJustNow') : seconds < 3600 ? t('salviaMinutesAgo', { count: Math.floor(seconds / 60) }) : t('salviaHoursAgo', { count: Math.floor(seconds / 3600) })
+}
+
+function isGame(item: SalviaSystem, entry: FtpEntry): boolean { return entry.type === 'dir' ? !nestedFolders(item).includes(entry.name.toLowerCase()) : accepts(item, entry.name) }
 
 export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
   const { t } = useI18n()
@@ -102,10 +140,7 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
   const [root, setRoot] = useState(() => storedRoot(xboxIp))
   const [rootDraft, setRootDraft] = useState(root)
   const [searching, setSearching] = useState(false)
-  // Folder names as they are on the console, keyed by lower-case system folder.
-  const [counts, setCounts] = useState<Record<string, number | null> | null>(null)
   const [selectedFolder, setSelectedFolder] = useState('')
-  const [entries, setEntries] = useState<FtpEntry[]>([])
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(pageSize)
   const [selected, setSelected] = useState<string[]>([])
@@ -114,91 +149,52 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
   const [notice, setNotice] = useState('')
   const [jobs, setJobs] = useState<FtpJob[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
-  // Ignore answers for a system the user has already left.
-  const loadId = useRef(0)
 
   const system = salviaSystems.find(item => item.folder === selectedFolder)
   const folderPath = system ? joinPath(root, system.folder) : ''
 
-  const isGame = useCallback((item: SalviaSystem, entry: FtpEntry) => entry.type === 'dir' ? !nestedFolders(item).includes(entry.name.toLowerCase()) : accepts(item, entry.name), [])
-
-  const loadCounts = useCallback(async (path: string) => {
-    if (!xboxIp || !path) return
-    setError('')
-    try {
-      const results = await ftpBatch(xboxIp, salviaSystems.map(item => ({ op: 'list', path: joinPath(path, item.folder) })))
-      if (results.length && results.every(result => !result.ok)) await listFtp(xboxIp, path) // Tells "no folders yet" from "cannot reach it".
-      setCounts(Object.fromEntries(salviaSystems.map((item, index) => {
-        const result = results[index]
-        if (!result?.ok) return [item.folder, null]
-        const list = Array.isArray(result.data) ? result.data as FtpEntry[] : []
-        return [item.folder, list.filter(entry => isGame(item, entry)).length]
-      })))
-    } catch (cause) { setCounts(null); setError(errorText(cause)) }
-  }, [isGame, xboxIp])
+  const index = useSalviaIndex(xboxIp, root)
+  const { folders, status, reload } = index
+  // null: that system's folder is not on the Xbox.
+  const games = useMemo(() => folders && Object.fromEntries(salviaSystems.map(item => [item.folder, folders[`roms/${item.folder}`]?.filter(entry => isGame(item, entry)) ?? null])), [folders])
+  const counts = useMemo(() => games && Object.fromEntries(Object.entries(games).map(([folder, list]) => [folder, list && list.length])), [games])
+  const entries = useMemo(() => [...(games?.[selectedFolder] || [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })), [games, selectedFolder])
+  const refreshAll = () => { void reload('').catch(cause => setError(errorText(cause))) }
 
   const detect = useCallback(async () => {
     setSearching(true); setError(''); setNotice('')
     try {
-      const found = await findRoot(xboxIp)
+      // Another device may have found it already.
+      const found = (!root && (await getSalviaIndex(xboxIp).catch(() => null))?.root) || await findRoot(xboxIp)
       if (!found) { setError(t('salviaNotFound')); return }
       rememberRoot(xboxIp, found); setRoot(found); setRootDraft(found)
     } catch (cause) { setError(errorText(cause)) }
     finally { setSearching(false) }
-  }, [t, xboxIp])
+  }, [root, t, xboxIp])
 
   // Minerva downloads for Salvia go to this folder; the server needs to know it.
-  useEffect(() => { if (xboxIp && root) void setSalviaRoot(xboxIp, root).catch(() => undefined) }, [root, xboxIp])
+  useEffect(() => { if (xboxIp && root) void setSalviaRoot(xboxIp, root).then(() => reload()).catch(() => undefined) }, [reload, root, xboxIp])
 
   const detected = useRef('')
   useEffect(() => {
-    if (!xboxIp) return
-    if (root) void loadCounts(root)
-    else if (detected.current !== xboxIp) { detected.current = xboxIp; void detect() }
-  }, [detect, loadCounts, root, xboxIp])
+    if (xboxIp && !root && detected.current !== xboxIp) { detected.current = xboxIp; void detect() }
+  }, [detect, root, xboxIp])
 
-  const loadSystem = useCallback(async (folder: string) => {
-    const id = ++loadId.current
-    const item = salviaSystems.find(candidate => candidate.folder === folder)
-    if (!item) return
-    setBusy(true); setError(''); setSelected([])
-    try {
-      const list = (await listFtp(xboxIp, joinPath(root, folder))).entries.filter(entry => isGame(item, entry))
-      if (id !== loadId.current) return
-      setEntries(list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })))
-      setCounts(current => current && { ...current, [folder]: list.length })
-    } catch (cause) { if (id === loadId.current) { setEntries([]); setError(errorText(cause)) } }
-    finally { if (id === loadId.current) setBusy(false) }
-  }, [isGame, root, xboxIp])
+  function open(folder: string) { setSelectedFolder(folder); setFilter(''); setLimit(pageSize); setNotice(''); setError(''); setSelected([]) }
 
-  function open(folder: string) {
-    setSelectedFolder(folder); setEntries([]); setFilter(''); setLimit(pageSize); setNotice(''); setSelected([])
-    if (counts?.[folder] === null) { loadId.current += 1; setBusy(false) } else void loadSystem(folder)
-  }
-
-  // Refresh the list when a transfer finishes, so new games appear by themselves.
-  const running = useRef(0)
   useEffect(() => {
     if (!xboxIp) return
-    const poll = async () => {
-      try {
-        const list = await getFtpJobs()
-        const active = list.filter(job => !['Ready', 'Error'].includes(job.state)).length
-        setJobs(list)
-        if (running.current > active && selectedFolder) void loadSystem(selectedFolder)
-        running.current = active
-      } catch { /* The main panel shows server errors. */ }
-    }
+    const poll = async () => { try { setJobs(await getFtpJobs()) } catch { /* The main panel shows server errors. */ } }
     void poll()
     const timer = window.setInterval(() => void poll(), 3000)
     return () => window.clearInterval(timer)
-  }, [loadSystem, selectedFolder, xboxIp])
+  }, [xboxIp])
 
   function saveRoot() {
     const path = `/${rootDraft.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/^([A-Za-z0-9]+):/, '$1')}`
     if (!validRoot(path)) { setError(t('salviaBadPath')); return }
-    rememberRoot(xboxIp, path); setRootDraft(path); setSelectedFolder(''); setEntries([]); setCounts(null)
-    if (path === root) void loadCounts(path); else setRoot(path)
+    rememberRoot(xboxIp, path); setRootDraft(path); setSelectedFolder('')
+    if (path === root) refreshAll(); else setRoot(path)
   }
 
   async function perform(action: () => Promise<void>) {
@@ -223,7 +219,6 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
       if (counts?.[system.folder] === null) {
         let path = root
         for (const part of system.folder.split('/')) { path = joinPath(path, part); await mkdirFtp(xboxIp, path).catch(() => undefined) }
-        setCounts(current => current && { ...current, [system.folder]: 0 })
       }
       await uploadBrowserFiles(xboxIp, folderPath, files)
       setNotice(`${t('localUploadComplete', { count: files.length })}${skipped ? ` ${t('salviaSkipped', { count: skipped })}` : ''}`)
@@ -236,9 +231,8 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
       let done = 0
       try { for (const name of names) { await deleteFtp(xboxIp, joinPath(folderPath, name)); done += 1 } }
       finally {
-        const gone = new Set(names.slice(0, done))
-        setEntries(current => current.filter(entry => !gone.has(entry.name))); setSelected([])
-        setCounts(current => current && { ...current, [selectedFolder]: Math.max(0, (current[selectedFolder] || 0) - done) })
+        setSelected([])
+        await reload().catch(() => undefined)
       }
       setNotice(t('salviaDeleted', { count: done }))
     })
@@ -251,7 +245,7 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
     if (entries.some(other => other !== entry && other.name.toLowerCase() === name.toLowerCase())) { setError(t('salviaNameTaken')); return }
     void perform(async () => {
       await renameFtp(xboxIp, joinPath(folderPath, entry.name), joinPath(folderPath, name))
-      await loadSystem(selectedFolder)
+      await reload().catch(() => undefined)
     })
   }
 
@@ -268,21 +262,22 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
         <div className="tool-actions"><label className="compact-field grow"><span>{t('salviaRomsFolder')}</span><input value={rootDraft} onChange={event => setRootDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') saveRoot() }} placeholder="/Hdd1/Salvia/roms" /></label><button className="button secondary" disabled={searching || !rootDraft.trim()} onClick={saveRoot}>{t('salviaUseFolder')}</button><button className="button secondary" disabled={searching} onClick={() => void detect()}>{searching ? t('salviaSearching') : t('salviaFind')}</button></div>
         {error && <p className="inline-error" role="alert">{error}</p>}
         {notice && <p className="connection-message success" role="status">{notice}</p>}
+        {root && status && <div className="salvia-index-status" role="status"><span className={`status-dot ${status.queued || status.scanning ? 'processing' : status.known ? 'ready' : ''}`} /><span>{status.known ? t('salviaIndexed', { when: ago(status.age_seconds, t) }) : t('salviaFirstIndex')}{status.scanning ? ` ${t('salviaScanning')}` : status.queued && status.error ? ` ${t('salviaWaiting')}` : ''}</span><button className="text-button" disabled={status.scanning} onClick={refreshAll}>{t('refresh')}</button></div>}
       </section>
       {root && <div className="tab-row salvia-tabs" role="tablist">{(['games', 'saves', 'cheats'] as SubTab[]).map(item => <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? 'tab active' : 'tab'} onClick={() => setTab(item)}>{t(item === 'games' ? 'salviaGames' : item === 'saves' ? 'salviaSaves' : 'salviaCheats')}</button>)}</div>}
-      {root && tab === 'saves' && <SalviaData xboxIp={xboxIp} kind="saves" appDir={parentOf(root)} />}
-      {root && tab === 'cheats' && <SalviaData xboxIp={xboxIp} kind="cheats" appDir={parentOf(root)} />}
+      {root && tab === 'saves' && <SalviaData xboxIp={xboxIp} kind="saves" appDir={parentOf(root)} index={index} />}
+      {root && tab === 'cheats' && <SalviaData xboxIp={xboxIp} kind="cheats" appDir={parentOf(root)} index={index} />}
       {tab === 'games' && counts && <div className="salvia-layout">
         <section className="tool-panel salvia-systems"><p className="tool-hint">{t('salviaTotal', { count: total })}</p>
           <label className="salvia-picker"><span className="visually-hidden">{t('salviaSystem')}</span><select value={selectedFolder} onChange={event => open(event.target.value)}><option value="" disabled>{t('salviaPick')}</option>{orderedSystems.map(item => <option key={item.folder} value={item.folder}>{item.name} ({counts[item.folder] ?? 0})</option>)}</select></label>
           <div className="salvia-list">{orderedSystems.map(item => <button key={item.folder} className={item.folder === selectedFolder ? 'current' : ''} aria-current={item.folder === selectedFolder} onClick={() => open(item.folder)}><span>{item.name}</span><small>{counts[item.folder] ?? 0}</small></button>)}</div>
         </section>
         <section className="tool-panel">{!system ? <div className="empty-table">{t('salviaPick')}</div> : <>
-          <div className="tool-toolbar"><h2>{system.name}</h2><div className="salvia-buttons"><button className="button secondary" disabled={busy || counts[system.folder] === null} onClick={() => void loadSystem(system.folder)}>{t('refresh')}</button><button className="button primary" disabled={busy} onClick={() => fileInput.current?.click()}>{t('salviaAdd')}</button><input ref={fileInput} type="file" multiple hidden onChange={event => upload(event.currentTarget)} /></div></div>
+          <div className="tool-toolbar"><h2>{system.name}</h2><div className="salvia-buttons"><button className="button secondary" disabled={busy || counts[system.folder] === null} onClick={() => void reload(`roms/${system.folder}`).catch(cause => setError(errorText(cause)))}>{t('refresh')}</button><button className="button primary" disabled={busy} onClick={() => fileInput.current?.click()}>{t('salviaAdd')}</button><input ref={fileInput} type="file" multiple hidden onChange={event => upload(event.currentTarget)} /></div></div>
           <p className="tool-hint">{t('salviaAccepts', { extensions: system.extensions.split(' ').join(', ') })}</p>
           {entries.length > 0 && <div className="tool-actions"><label className="compact-field grow"><span>{t('salviaFilter')}</span><input type="search" value={filter} onChange={event => { setFilter(event.target.value); setLimit(pageSize); setSelected([]) }} /></label></div>}
           {selected.length > 0 && <div className="selection-bar"><span>{t('selectedItems', { count: selected.length })}</span><button className="text-button destructive" disabled={busy} onClick={() => remove(selected)}>{t('delete')}</button></div>}
-          {!matches.length ? <div className="empty-table">{busy ? t('salviaLoading') : filter ? t('salviaNoMatch') : t('salviaEmpty')}</div> : <div className="file-table salvia-files" role="table">
+          {!matches.length ? <div className="empty-table">{filter ? t('salviaNoMatch') : t('salviaEmpty')}</div> : <div className="file-table salvia-files" role="table">
             <div className="file-row file-head" role="row"><input type="checkbox" aria-label={t('selectAll')} checked={selected.length === matches.length} onChange={event => setSelected(event.target.checked ? matches.map(entry => entry.name) : [])} /><span>{t('name')} ({matches.length})</span><span>{t('size')}</span><span /></div>
             {visible.map(entry => <div className="file-row" role="row" key={entry.name}><input type="checkbox" checked={selected.includes(entry.name)} aria-label={entry.name} onChange={() => setSelected(current => current.includes(entry.name) ? current.filter(name => name !== entry.name) : [...current, entry.name])} /><span className="salvia-name" title={entry.name}>{entry.type === 'dir' ? '▸ ' : ''}{entry.name}</span><span>{entry.type === 'dir' ? t('folder') : bytes(entry.size)}</span><span className="salvia-buttons"><button className="text-button" disabled={busy} onClick={() => rename(entry)}>{t('rename')}</button><button className="text-button destructive" disabled={busy} onClick={() => remove([entry.name])}>{t('delete')}</button></span></div>)}
           </div>}
@@ -359,19 +354,17 @@ function SalviaMinerva({ xboxIp, folder, drive, owned }: { xboxIp: string; folde
   </div>
 }
 
-type DataFolder = { label: string; path: string }
+type DataFolder = { label: string; path: string; key: string }
 
 /** Salvia keeps saves, save states and cheats per core under <Salvia>/data. */
-function SalviaData({ xboxIp, kind, appDir }: { xboxIp: string; kind: 'saves' | 'cheats'; appDir: string }) {
+function SalviaData({ xboxIp, kind, appDir, index }: { xboxIp: string; kind: 'saves' | 'cheats'; appDir: string; index: SalviaView }) {
   const { t } = useI18n()
   const roots: DataFolder[] = kind === 'saves'
-    ? [{ label: t('salviaSaveFiles'), path: joinPath(appDir, 'data/saves') }, { label: t('salviaStates'), path: joinPath(appDir, 'data/states') }]
-    : [{ label: t('salviaCheatFiles'), path: joinPath(appDir, 'data/cheats') }]
+    ? [{ label: t('salviaSaveFiles'), path: joinPath(appDir, 'data/saves'), key: 'data/saves' }, { label: t('salviaStates'), path: joinPath(appDir, 'data/states'), key: 'data/states' }]
+    : [{ label: t('salviaCheatFiles'), path: joinPath(appDir, 'data/cheats'), key: 'data/cheats' }]
   const [rootIndex, setRootIndex] = useState(0)
   const base = roots[rootIndex] || roots[0]
-  const [cores, setCores] = useState<string[] | null>(null)
   const [core, setCore] = useState('')
-  const [files, setFiles] = useState<FtpEntry[]>([])
   const [filter, setFilter] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -379,21 +372,11 @@ function SalviaData({ xboxIp, kind, appDir }: { xboxIp: string; kind: 'saves' | 
   const fileInput = useRef<HTMLInputElement>(null)
   const dir = core ? joinPath(base.path, core) : ''
 
-  const loadCores = useCallback(async () => {
-    setError(''); setCores(null); setCore(''); setFiles([])
-    try { setCores((await listFtp(xboxIp, base.path)).entries.filter(entry => entry.type === 'dir').map(entry => entry.name).sort((a, b) => a.localeCompare(b))) }
-    catch { setCores([]) }
-  }, [base.path, xboxIp])
-  useEffect(() => { void loadCores() }, [loadCores])
+  const { folders, reload } = index
+  const cores = useMemo(() => folders && (folders[base.key] || []).filter(entry => entry.type === 'dir').map(entry => entry.name).sort((a, b) => a.localeCompare(b)), [base.key, folders])
+  const files = useMemo(() => (folders?.[`${base.key}/${core.toLowerCase()}`] || []).filter(entry => entry.type !== 'dir').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), [base.key, core, folders])
 
-  const loadFiles = useCallback(async (name: string) => {
-    setBusy(true); setError('')
-    try { setFiles((await listFtp(xboxIp, joinPath(base.path, name))).entries.filter(entry => entry.type !== 'dir').sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) }
-    catch (cause) { setFiles([]); setError(errorText(cause)) }
-    finally { setBusy(false) }
-  }, [base.path, xboxIp])
-
-  function pick(name: string) { setCore(name); setFilter(''); setNotice(''); void loadFiles(name) }
+  function pick(name: string) { setCore(name); setFilter(''); setNotice(''); setError('') }
 
   async function perform(action: () => Promise<void>) {
     setBusy(true); setError(''); setNotice('')
@@ -413,7 +396,7 @@ function SalviaData({ xboxIp, kind, appDir }: { xboxIp: string; kind: 'saves' | 
 
   function remove(entry: FtpEntry) {
     if (!window.confirm(t(kind === 'saves' ? 'salviaConfirmDeleteSave' : 'salviaConfirmDeleteCheat', { name: entry.name }))) return
-    void perform(async () => { await deleteFtp(xboxIp, joinPath(dir, entry.name)); setFiles(current => current.filter(item => item.name !== entry.name)); setNotice(t('salviaDeleted', { count: 1 })) })
+    void perform(async () => { await deleteFtp(xboxIp, joinPath(dir, entry.name)); await reload().catch(() => undefined); setNotice(t('salviaDeleted', { count: 1 })) })
   }
 
   function upload(input: HTMLInputElement) {
@@ -428,14 +411,14 @@ function SalviaData({ xboxIp, kind, appDir }: { xboxIp: string; kind: 'saves' | 
       await mkdirFtp(xboxIp, dir).catch(() => undefined)
       await uploadBrowserFiles(xboxIp, dir, chosen)
       setNotice(t('localUploadComplete', { count: chosen.length }))
-      await loadFiles(core)
+      await reload().catch(() => undefined)
     })
   }
 
   const shown = files.filter(entry => { const words = filter.toLowerCase().split(/\s+/).filter(Boolean); return words.every(word => entry.name.toLowerCase().includes(word)) })
   return <div className="salvia-layout">
     <section className="tool-panel salvia-systems">
-      {roots.length > 1 && <div className="tab-row">{roots.map((item, index) => <button key={item.path} className={index === rootIndex ? 'tab active' : 'tab'} onClick={() => setRootIndex(index)}>{item.label}</button>)}</div>}
+      {roots.length > 1 && <div className="tab-row">{roots.map((item, position) => <button key={item.path} className={position === rootIndex ? 'tab active' : 'tab'} onClick={() => { setRootIndex(position); pick('') }}>{item.label}</button>)}</div>}
       <p className="tool-hint">{base.path}</p>
       {cores === null ? <div className="empty-table">{t('salviaLoading')}</div> : !cores.length ? <div className="empty-table">{t(kind === 'saves' ? 'salviaNoSaves' : 'salviaNoCheats')}</div> : <>
         <label className="salvia-picker"><span className="visually-hidden">{t('salviaCore')}</span><select value={core} onChange={event => pick(event.target.value)}><option value="" disabled>{t('salviaPickCore')}</option>{cores.map(name => <option key={name} value={name}>{name}</option>)}</select></label>
@@ -443,12 +426,12 @@ function SalviaData({ xboxIp, kind, appDir }: { xboxIp: string; kind: 'saves' | 
       </>}
     </section>
     <section className="tool-panel">{!core ? <div className="empty-table">{t('salviaPickCore')}</div> : <>
-      <div className="tool-toolbar"><h2>{core}</h2><div className="salvia-buttons"><button className="button secondary" disabled={busy} onClick={() => void loadFiles(core)}>{t('refresh')}</button><button className="button primary" disabled={busy} onClick={() => fileInput.current?.click()}>{t(kind === 'saves' ? 'salviaRestore' : 'salviaAddCheats')}</button><input ref={fileInput} type="file" multiple hidden accept={kind === 'cheats' ? '.cht' : undefined} onChange={event => upload(event.currentTarget)} /></div></div>
+      <div className="tool-toolbar"><h2>{core}</h2><div className="salvia-buttons"><button className="button secondary" disabled={busy} onClick={() => void reload(`${base.key}/${core.toLowerCase()}`).catch(cause => setError(errorText(cause)))}>{t('refresh')}</button><button className="button primary" disabled={busy} onClick={() => fileInput.current?.click()}>{t(kind === 'saves' ? 'salviaRestore' : 'salviaAddCheats')}</button><input ref={fileInput} type="file" multiple hidden accept={kind === 'cheats' ? '.cht' : undefined} onChange={event => upload(event.currentTarget)} /></div></div>
       <p className="tool-hint">{t(kind === 'saves' ? 'salviaSavesHint' : 'salviaCheatsHint')}</p>
       {error && <p className="inline-error" role="alert">{error}</p>}
       {notice && <p className="connection-message success" role="status">{notice}</p>}
       {files.length > 0 && <div className="tool-actions"><label className="compact-field grow"><span>{t('salviaFilter')}</span><input type="search" value={filter} onChange={event => setFilter(event.target.value)} /></label></div>}
-      {!shown.length ? <div className="empty-table">{busy ? t('salviaLoading') : filter ? t('salviaNoMatch') : t('salviaEmptyFolder')}</div> : <div className="file-table salvia-files" role="table">
+      {!shown.length ? <div className="empty-table">{filter ? t('salviaNoMatch') : t('salviaEmptyFolder')}</div> : <div className="file-table salvia-files" role="table">
         <div className="file-row file-head" role="row"><span /><span>{t('name')} ({shown.length})</span><span>{t('size')}</span><span /></div>
         {shown.map(entry => <div className="file-row" role="row" key={entry.name}><span /><span className="salvia-name" title={entry.name}>{entry.name}</span><span>{bytes(entry.size)}</span><span className="salvia-buttons"><button className="text-button" disabled={busy} onClick={() => download(entry)}>{t('salviaDownload')}</button><button className="text-button destructive" disabled={busy} onClick={() => remove(entry)}>{t('delete')}</button></span></div>)}
       </div>}

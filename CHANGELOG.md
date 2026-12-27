@@ -7,6 +7,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.20.5] - 2026-12-26
+
+### Changed
+- Salvia Management reads games, saves, save states and cheats from an index on
+  the server instead of asking the Xbox, so it opens at once and works while a
+  transfer has the console busy. The index is kept on disk, read again in the
+  background when it is over 10 minutes old, and updated as soon as GODsend
+  adds, renames or deletes something in Salvia's folders. The page shows when
+  it was last read. Route `/webui/salvia/index`, MCP `salvia_index`.
+- A new browser or phone gets Salvia's folder from the server instead of
+  searching the Xbox for it.
+
+---
+
 ## [2.20.4] - 2026-12-26
 
 ### Added

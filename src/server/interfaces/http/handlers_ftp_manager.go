@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"godsend/app"
 	"godsend/infrastructure/transfer"
 )
 
@@ -71,6 +72,7 @@ func (d *Deps) handleFTPMkdir(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		jsonError(w, 502, err.Error())
 		return
 	}
+	app.NotifyXboxPathWritten(req.IP, req.Path, true, 0)
 	jsonSuccess(w, map[string]string{"state": "ok"})
 }
 
@@ -88,6 +90,7 @@ func (d *Deps) handleFTPDelete(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		jsonError(w, 502, err.Error())
 		return
 	}
+	d.noteSalviaRemoved(req.IP, req.Path)
 	jsonSuccess(w, map[string]string{"state": "ok"})
 }
 
@@ -106,6 +109,7 @@ func (d *Deps) handleFTPRename(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		jsonError(w, 502, err.Error())
 		return
 	}
+	d.noteSalviaRenamed(req.IP, req.From, req.To)
 	jsonSuccess(w, map[string]string{"state": "ok"})
 }
 
@@ -161,6 +165,7 @@ func (d *Deps) handleFTPUploadFile(w stdhttp.ResponseWriter, r *stdhttp.Request)
 		jsonError(w, 502, err.Error())
 		return
 	}
+	app.NotifyXboxPathWritten(req.IP, req.RemotePath, false, 0)
 	jsonSuccess(w, map[string]string{"state": "ok"})
 }
 

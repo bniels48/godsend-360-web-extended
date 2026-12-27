@@ -157,6 +157,7 @@ var mcpTools = []mcpTool{
 		pIP, req("drive", "string", "drive the game is on, e.g. Hdd1"), req("directory", "string", "Aurora Directory of the game"),
 		req("title_id", "string", "8-digit hex title ID")}},
 	{"xbox_game_deleted", "List games deleted from the library that Aurora has not dropped yet.", "GET", "/webui/xbox/game/deleted", false, []mcpParam{pIP}},
+	{"salvia_index", "Games, saves, save states and cheats in Salvia on the Xbox, from the server's index (never waits on the console).", "GET", "/webui/salvia/index", false, []mcpParam{pIP}},
 	{"ftp_upload_scripts", "Queue uploading the Aurora scripts to the Xbox.", "POST", "/ftp/upload-scripts", false, []mcpParam{
 		pIP, req("scripts_dir", "string", "local scripts folder"), req("remote_path", "string", "remote Aurora scripts path"),
 		p("server_ip", "string", "backend IP for the script"), p("server_port", "string", "backend port for the script")}},
