@@ -7,6 +7,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.21.0] - 2026-12-26
+
+### Added
+- Salvia Management downloads from Internet Archive as well as Minerva
+  Archive. Configuration has a new "Internet Archive links for Salvia" panel:
+  pick a system and paste archive.org links separated by commas. A link can be
+  a whole item, a folder in it or one file. Works for every Salvia system,
+  including the ones Minerva has no set for. Disc images with a .cue or .ccd
+  sheet are fetched together with their tracks. Routes `/webui/salvia/ia` and
+  `/webui/salvia/ia/links`, MCP `salvia_ia_games` and `salvia_ia_links`.
+
+---
+
 ## [2.20.5] - 2026-12-26
 
 ### Changed

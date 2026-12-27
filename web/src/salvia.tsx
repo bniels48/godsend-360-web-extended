@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { browse, deleteFtp, downloadBrowserFile, enqueueGame, getDrives, getFtpJobs, getSalviaIndex, getSalviaSources, listFtp, mkdirFtp, renameFtp, setSalviaRoot, uploadBrowserFiles, type FtpEntry, type FtpJob, type SalviaIndex, type SalviaSource } from './api'
+import { browse, deleteFtp, downloadBrowserFile, enqueueGame, getDrives, getFtpJobs, getSalviaIa, getSalviaIndex, getSalviaSources, listFtp, mkdirFtp, renameFtp, setSalviaRoot, uploadBrowserFiles, type FtpEntry, type FtpJob, type SalviaIaList, type SalviaIndex, type SalviaSource } from './api'
 import { useI18n } from './i18n'
 import { salviaFileName } from './salviaName'
 
@@ -134,7 +134,7 @@ function ago(seconds: number, t: ReturnType<typeof useI18n>['t']): string {
 
 function isGame(item: SalviaSystem, entry: FtpEntry): boolean { return entry.type === 'dir' ? !nestedFolders(item).includes(entry.name.toLowerCase()) : accepts(item, entry.name) }
 
-export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
+export function SalviaManagement({ xboxIp, onOpenSettings }: { xboxIp: string; onOpenSettings: () => void }) {
   const { t } = useI18n()
   const [tab, setTab] = useState<SubTab>('games')
   const [root, setRoot] = useState(() => storedRoot(xboxIp))
@@ -282,7 +282,7 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
             {visible.map(entry => <div className="file-row" role="row" key={entry.name}><input type="checkbox" checked={selected.includes(entry.name)} aria-label={entry.name} onChange={() => setSelected(current => current.includes(entry.name) ? current.filter(name => name !== entry.name) : [...current, entry.name])} /><span className="salvia-name" title={entry.name}>{entry.type === 'dir' ? '▸ ' : ''}{entry.name}</span><span>{entry.type === 'dir' ? t('folder') : bytes(entry.size)}</span><span className="salvia-buttons"><button className="text-button" disabled={busy} onClick={() => rename(entry)}>{t('rename')}</button><button className="text-button destructive" disabled={busy} onClick={() => remove([entry.name])}>{t('delete')}</button></span></div>)}
           </div>}
           {matches.length > limit && <div className="empty-table"><button className="button secondary" onClick={() => setLimit(value => value + pageSize)}>{t('salviaMore', { count: matches.length - limit })}</button></div>}
-          <SalviaMinerva key={system.folder} xboxIp={xboxIp} folder={system.folder} drive={`${root.split('/')[1]}:`} owned={entries.map(entry => entry.name)} />
+          <SalviaDownloads key={system.folder} xboxIp={xboxIp} folder={system.folder} drive={`${root.split('/')[1]}:`} owned={entries.map(entry => entry.name)} onOpenSettings={onOpenSettings} />
         </>}</section>
       </div>}
       {tab === 'games' && activeJobs.length > 0 && <section className="tool-panel transfer-panel"><div className="section-heading"><h2>{t('ftpTransfers')}</h2></div>{activeJobs.map(job => <div className="transfer-row" key={job.id}><span className={`status-dot ${job.state === 'Error' ? 'error' : 'processing'}`} /><strong>{job.name}</strong><span>{job.error || job.state}{job.progress !== undefined ? ` · ${job.progress}%` : ''}</span></div>)}</section>}
@@ -292,16 +292,85 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
 
 const minervaShown = 60
 
-/** Games from Minerva Archive for one Salvia folder, sent straight to the Xbox. */
-function SalviaMinerva({ xboxIp, folder, drive, owned }: { xboxIp: string; folder: string; drive: string; owned: string[] }) {
+type DownloadSource = 'minerva' | 'ia'
+type DownloadProps = { xboxIp: string; folder: string; drive: string; owned: string[] }
+const downloadSourceKey = 'godsend-salvia-source'
+
+/** Games to download for one Salvia folder, sent straight to the Xbox. */
+function SalviaDownloads({ onOpenSettings, ...props }: DownloadProps & { onOpenSettings: () => void }) {
+  const { t } = useI18n()
+  const [source, setSource] = useState<DownloadSource>(() => { try { return localStorage.getItem(downloadSourceKey) === 'ia' ? 'ia' : 'minerva' } catch { return 'minerva' } })
+  function choose(next: DownloadSource) { setSource(next); try { localStorage.setItem(downloadSourceKey, next) } catch { /* Private window. */ } }
+  return <div className="salvia-minerva">
+    <div className="tab-row" role="tablist" aria-label={t('salviaSource')}>{(['minerva', 'ia'] as DownloadSource[]).map(item => <button key={item} role="tab" aria-selected={source === item} className={source === item ? 'tab active' : 'tab'} onClick={() => choose(item)}>{t(item === 'ia' ? 'salviaIa' : 'salviaMinerva')}</button>)}</div>
+    {source === 'ia' ? <SalviaArchive {...props} onOpenSettings={onOpenSettings} /> : <SalviaMinerva {...props} />}
+  </div>
+}
+
+/** Games from the Internet Archive links saved for this system. */
+function SalviaArchive({ folder, onOpenSettings, ...props }: DownloadProps & { onOpenSettings: () => void }) {
+  const { t } = useI18n()
+  const [list, setList] = useState<SalviaIaList | null>(null)
+  const [error, setError] = useState('')
+  const timer = useRef(0)
+  const alive = useRef(true)
+  const load = useCallback(async (refresh = false) => {
+    window.clearTimeout(timer.current); setError('')
+    try {
+      const next = await getSalviaIa(folder, refresh)
+      if (!alive.current) return
+      setList(next)
+      if (next.state === 'loading') timer.current = window.setTimeout(() => void load(), 2000)
+    } catch (cause) { if (alive.current) setError(errorText(cause)) }
+  }, [folder])
+  useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; window.clearTimeout(timer.current) } }, [load])
+  const games = useMemo(() => (list?.games || []).map(game => game.name), [list])
+  const sizes = useMemo(() => new Map((list?.games || []).map(game => [game.name, game.size])), [list])
+  if (error) return <p className="inline-error" role="alert">{error}</p>
+  if (!list) return <div className="empty-table">{t('salviaLoading')}</div>
+  if (list.state === 'none') return <div className="empty-table"><p>{t('salviaIaNone')}</p><button className="button secondary" onClick={onOpenSettings}>{t('salviaIaAdd')}</button></div>
+  return <>
+    <p className="tool-hint">{t('salviaIaHint')}{list.disc ? ` ${t('salviaMinervaDisc')}` : ''} <button className="text-button" disabled={list.state === 'loading'} onClick={() => void load(true)}>{t('refresh')}</button> <button className="text-button" onClick={onOpenSettings}>{t('salviaIaEdit')}</button></p>
+    {list.errors?.map(message => <p className="inline-error" key={message}>{message}</p>)}
+    {!games.length ? <div className="empty-table">{list.state === 'loading' ? t('salviaIaLoading') : t('salviaIaEmpty')}</div> : <SalviaGameList {...props} games={games} sizes={sizes} platform={list.platform} source="ia" />}
+  </>
+}
+
+/** The searchable list with a Get button per game. */
+function SalviaGameList({ xboxIp, drive, owned, games, sizes, platform, source }: Omit<DownloadProps, 'folder'> & { games: string[]; sizes?: Map<string, number>; platform: string; source: DownloadSource }) {
+  const { t } = useI18n()
+  const [search, setSearch] = useState('')
+  const [limit, setLimit] = useState(minervaShown)
+  const [queued, setQueued] = useState<string[]>([])
+  const [error, setError] = useState('')
+  const have = useMemo(() => new Set(owned.map(name => name.replace(/\.[^.]+$/, '').toLowerCase())), [owned])
+  const matches = useMemo(() => { const words = search.toLowerCase().split(/\s+/).filter(Boolean); return words.length ? games.filter(game => words.every(word => game.toLowerCase().includes(word))) : games }, [games, search])
+
+  async function get(game: string) {
+    setError('')
+    try {
+      await enqueueGame({ game, platform, source, ip: xboxIp, drive, installType: 'god' })
+      setQueued(current => [...current, game])
+    } catch (cause) { setError(errorText(cause)) }
+  }
+
+  return <>
+    {error && <p className="inline-error" role="alert">{error}</p>}
+    <div className="tool-actions"><label className="compact-field grow"><span>{t('salviaMinervaSearch', { count: games.length })}</span><input type="search" value={search} onChange={event => { setSearch(event.target.value); setLimit(minervaShown) }} /></label></div>
+    {!matches.length ? <div className="empty-table">{t('salviaNoMatch')}</div> : <div className="salvia-minerva-list">
+      {matches.slice(0, limit).map(game => { const owns = [game, salviaFileName(game), salviaFileName(`${game}.zip`).slice(0, -4)].some(name => have.has(name.toLowerCase())); const sent = queued.includes(game); return <div className="salvia-minerva-row" key={game}><span className="salvia-name">{game}</span>{sizes && <small>{bytes(sizes.get(game))}</small>}<button className="button secondary" disabled={owns || sent} onClick={() => void get(game)}>{owns ? t('salviaOnXbox') : sent ? t('salviaQueued') : t('salviaGet')}</button></div> })}
+    </div>}
+    {matches.length > limit && <div className="empty-table"><button className="button secondary" onClick={() => setLimit(value => value + minervaShown)}>{t('salviaMore', { count: matches.length - limit })}</button></div>}
+  </>
+}
+
+/** Games from Minerva Archive for one Salvia folder. */
+function SalviaMinerva({ folder, ...props }: DownloadProps) {
   const { t } = useI18n()
   const [sources, setSources] = useState<SalviaSource[] | null>(null)
   const [platform, setPlatform] = useState('')
   const [games, setGames] = useState<string[]>([])
   const [loading, setLoading] = useState<{ loaded: number; total: number } | null>(null)
-  const [search, setSearch] = useState('')
-  const [limit, setLimit] = useState(minervaShown)
-  const [queued, setQueued] = useState<string[]>([])
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -314,7 +383,7 @@ function SalviaMinerva({ xboxIp, folder, drive, owned }: { xboxIp: string; folde
     if (!platform) return
     let cancelled = false
     let timer = 0
-    setGames([]); setLimit(minervaShown); setError('')
+    setGames([]); setError('')
     const load = async () => {
       try {
         const result = await browse(platform, 'minerva')
@@ -327,31 +396,14 @@ function SalviaMinerva({ xboxIp, folder, drive, owned }: { xboxIp: string; folde
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [platform])
 
-  const have = useMemo(() => new Set(owned.map(name => name.replace(/\.[^.]+$/, '').toLowerCase())), [owned])
-  const matches = useMemo(() => { const words = search.toLowerCase().split(/\s+/).filter(Boolean); return words.length ? games.filter(game => words.every(word => game.toLowerCase().includes(word))) : games }, [games, search])
-
-  async function get(game: string) {
-    setError('')
-    try {
-      await enqueueGame({ game, platform, source: 'minerva', ip: xboxIp, drive, installType: 'god' })
-      setQueued(current => [...current, game])
-    } catch (cause) { setError(errorText(cause)) }
-  }
-
-  if (sources && !sources.length) return <div className="salvia-minerva"><div className="section-heading"><h2>{t('salviaMinerva')}</h2></div><p className="tool-hint">{t('salviaMinervaNone')}</p></div>
+  if (sources && !sources.length) return <p className="tool-hint">{t('salviaMinervaNone')}</p>
   const current = sources?.find(item => item.platform === platform)
-  return <div className="salvia-minerva">
-    <div className="tool-toolbar"><h2>{t('salviaMinerva')}</h2>{sources && sources.length > 1 && <select aria-label={t('salviaMinervaSet')} value={platform} onChange={event => setPlatform(event.target.value)}>{sources.map(item => <option key={item.platform} value={item.platform}>{item.name}</option>)}</select>}</div>
+  return <>
+    {sources && sources.length > 1 && <div className="tool-toolbar"><select aria-label={t('salviaMinervaSet')} value={platform} onChange={event => setPlatform(event.target.value)}>{sources.map(item => <option key={item.platform} value={item.platform}>{item.name}</option>)}</select></div>}
     {current && <p className="tool-hint">{t('salviaMinervaHint', { set: current.set })}{current.disc ? ` ${t('salviaMinervaDisc')}` : ''}</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
-    {loading ? <div className="empty-table">{t('salviaMinervaLoading')}</div> : <>
-      {games.length > 0 && <div className="tool-actions"><label className="compact-field grow"><span>{t('salviaMinervaSearch', { count: games.length })}</span><input type="search" value={search} onChange={event => { setSearch(event.target.value); setLimit(minervaShown) }} /></label></div>}
-      {!matches.length ? <div className="empty-table">{games.length ? t('salviaNoMatch') : t('salviaMinervaEmpty')}</div> : <div className="salvia-minerva-list">
-        {matches.slice(0, limit).map(game => { const owns = [game, salviaFileName(game), salviaFileName(`${game}.zip`).slice(0, -4)].some(name => have.has(name.toLowerCase())); const sent = queued.includes(game); return <div className="salvia-minerva-row" key={game}><span className="salvia-name">{game}</span><button className="button secondary" disabled={owns || sent} onClick={() => void get(game)}>{owns ? t('salviaOnXbox') : sent ? t('salviaQueued') : t('salviaGet')}</button></div> })}
-      </div>}
-      {matches.length > limit && <div className="empty-table"><button className="button secondary" onClick={() => setLimit(value => value + minervaShown)}>{t('salviaMore', { count: matches.length - limit })}</button></div>}
-    </>}
-  </div>
+    {loading ? <div className="empty-table">{t('salviaMinervaLoading')}</div> : !games.length ? <div className="empty-table">{t('salviaMinervaEmpty')}</div> : <SalviaGameList key={platform} {...props} games={games} platform={platform} source="minerva" />}
+  </>
 }
 
 type DataFolder = { label: string; path: string; key: string }

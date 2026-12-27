@@ -158,6 +158,8 @@ var mcpTools = []mcpTool{
 		req("title_id", "string", "8-digit hex title ID")}},
 	{"xbox_game_deleted", "List games deleted from the library that Aurora has not dropped yet.", "GET", "/webui/xbox/game/deleted", false, []mcpParam{pIP}},
 	{"salvia_index", "Games, saves, save states and cheats in Salvia on the Xbox, from the server's index (never waits on the console).", "GET", "/webui/salvia/index", false, []mcpParam{pIP}},
+	{"salvia_ia_links", "Internet Archive links saved per Salvia system.", "GET", "/webui/salvia/ia/links", false, nil},
+	{"salvia_ia_games", "Games in a Salvia system's Internet Archive links. Queue one with source ia and the returned platform.", "GET", "/webui/salvia/ia", false, []mcpParam{req("folder", "string", "system folder, e.g. snes")}},
 	{"ftp_upload_scripts", "Queue uploading the Aurora scripts to the Xbox.", "POST", "/ftp/upload-scripts", false, []mcpParam{
 		pIP, req("scripts_dir", "string", "local scripts folder"), req("remote_path", "string", "remote Aurora scripts path"),
 		p("server_ip", "string", "backend IP for the script"), p("server_port", "string", "backend port for the script")}},

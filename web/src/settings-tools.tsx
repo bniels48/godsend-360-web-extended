@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ACCENTS, applyAccent, storedAccent, type Accent } from './theme'
 import { DLXB_SETTING_EVENT, clearServerData, getArtworkSyncConfig, getCacheStatus, getDataStatus, getWebUISettings, refreshCaches, saveArtworkSyncConfig, saveWebUISettings, signInInternetArchive, testXboxCredentials, uploadAuroraScripts, type CacheStatus, type DataStatus } from './api'
 import { useI18n, type TranslationKey } from './i18n'
+import { SalviaLinksPanel } from './salvia-links-panel'
 import { VpnPanel } from './vpn-panel'
 import { DEFAULT_AURORA_ROOT, auroraScriptsPath, rememberAuroraRoot, resolveAuroraRoot, storedAuroraRoot } from './aurora-root'
 
@@ -256,6 +257,7 @@ export function ServerTools({ xboxIp, serverUrl }: { xboxIp: string; serverUrl: 
       </form>
       {iaMessage && <p className="connection-message">{iaMessage}</p>}
     </section>
+    <SalviaLinksPanel />
     <section className="settings-panel ftp-test-panel">
       <div className="section-heading"><div><span className="eyebrow">XBOX FTP</span><h2>{t('ftpCredentialTest')}</h2></div></div>
       <p>{t('ftpCredentialTestHint')}</p>

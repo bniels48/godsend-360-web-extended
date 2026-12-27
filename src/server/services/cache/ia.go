@@ -20,6 +20,8 @@ import (
 // IAService manages the Internet Archive game cache.
 type IAService struct {
 	App *app.App
+
+	salvia salviaIAStore // salvia_ia.go
 }
 
 // ==========================================

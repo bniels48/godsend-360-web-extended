@@ -43,6 +43,8 @@ The backend listens on port `8080` by default (configurable via Electron `Backen
 | GET | `/webui/salvia/sources` | Minerva sets per Salvia roms folder, with cache state |
 | POST | `/webui/salvia/root` | Remember Salvia's roms folder for an Xbox (`ip`, `path`) |
 | GET | `/webui/salvia/index` | Salvia's games, saves, states and cheats from the server's index (`ip`, `rev`, `refresh=1`, `folder`); never waits on the Xbox |
+| GET | `/webui/salvia/ia` | Games in a system's Internet Archive links (`folder`, `refresh=1`), with state and per-link errors |
+| GET/POST | `/webui/salvia/ia/links` | Internet Archive links per Salvia system; POST `folder` and comma-separated `links` (empty removes them) |
 | POST | `/tools/probe-iso` | Probe ISO disc metadata (title ID, media ID, disc number) without converting |
 | POST | `/tools/iso2god` | Convert a local ISO file to Games on Demand format |
 | POST | `/tools/iso2xex` | Convert a local ISO file to XEX folder format |

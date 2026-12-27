@@ -200,6 +200,19 @@ func (d *Deps) handleTrigger(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		return
 	}
 
+	// Salvia systems with Internet Archive links the user added.
+	if folder, ok := app.SalviaFolderByPlatform(platform); ok {
+		entry, found := d.IA.FindSalviaEntry(folder, gameName)
+		if !found {
+			d.App.LogStatus(gameName, "Error", "Not found in the Internet Archive links for "+folder.Name)
+			jsonSuccess(w, map[string]string{"status": "ia_unavailable", "message": "Game not found in the saved Internet Archive links."})
+			return
+		}
+		launcher(func() { d.Pipeline.ProcessIASalvia(gameName, entry, folder) })
+		jsonSuccess(w, map[string]string{"status": "triggered", "source": "internet_archive"})
+		return
+	}
+
 	// Minerva - check before IA (source priority: local → Minerva → Internet Archive)
 	// Skipped when source=="ia" (user explicitly chose Internet Archive).
 	if source != "ia" {
@@ -417,7 +430,7 @@ func (d *Deps) removeJobFiles(game string) {
 			continue
 		}
 		switch strings.ToLower(rest) {
-		case ".zip", ".7z", ".rar", ".iso", ".zip.done", ".7z.done", ".rar.done", ".iso.done", ".zip.aria2", "_torrent", "_ext", "_content", "_dlxb", "_rom.zip", "_rom_ext":
+		case ".zip", ".7z", ".rar", ".iso", ".zip.done", ".7z.done", ".rar.done", ".iso.done", ".zip.aria2", "_torrent", "_ia", "_salvia", "_ext", "_content", "_dlxb", "_rom.zip", "_rom_ext":
 			os.RemoveAll(filepath.Join(temp, e.Name()))
 		}
 	}

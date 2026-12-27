@@ -65,3 +65,56 @@ func (d *Deps) handleWebUISalviaRoot(w stdhttp.ResponseWriter, r *stdhttp.Reques
 	}
 	jsonSuccess(w, map[string]string{"state": "ok"})
 }
+
+// GET /webui/salvia/ia?folder=snes&refresh=1: the games in a system's Internet
+// Archive links. state is "none" (no links), "loading" or "ready".
+func (d *Deps) handleWebUISalviaIA(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	folder, ok := app.SalviaFolderByName(r.URL.Query().Get("folder"))
+	if !ok {
+		jsonError(w, 400, "unknown system")
+		return
+	}
+	type game struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	}
+	list := d.IA.SalviaList(folder, r.URL.Query().Get("refresh") == "1")
+	games := make([]game, 0, len(list.Entries))
+	for _, e := range list.Entries {
+		games = append(games, game{e.Name, e.Size})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "platform": folder.Platform(), "state": list.State, "disc": folder.Disc, "games": games, "errors": list.Errors})
+}
+
+// GET  /webui/salvia/ia/links: saved links by system folder.
+// POST /webui/salvia/ia/links {folder, links}: comma-separated archive.org
+// links for one system; empty removes them.
+func (d *Deps) handleWebUISalviaIALinks(w stdhttp.ResponseWriter, r *stdhttp.Request) {
+	switch r.Method {
+	case stdhttp.MethodGet:
+	case stdhttp.MethodPost:
+		var req struct {
+			Folder string `json:"folder"`
+			Links  string `json:"links"`
+		}
+		if err := json.NewDecoder(stdhttp.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			jsonError(w, 400, "invalid request")
+			return
+		}
+		folder, ok := app.SalviaFolderByName(req.Folder)
+		if !ok {
+			jsonError(w, 400, "unknown system")
+			return
+		}
+		if err := d.IA.SetSalviaLinks(folder, req.Links); err != nil {
+			jsonError(w, 400, err.Error())
+			return
+		}
+	default:
+		jsonError(w, 405, "GET or POST required")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "links": d.IA.SalviaLinks()})
+}

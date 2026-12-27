@@ -590,6 +590,17 @@ export async function getSalviaSources(): Promise<SalviaSource[]> {
   const data = await (await request('/webui/salvia/sources')).json() as { sources?: SalviaSource[] }
   return Array.isArray(data.sources) ? data.sources : []
 }
+export type SalviaIaList = { platform: string; state: 'none' | 'loading' | 'ready'; disc: boolean; games: Array<{ name: string; size: number }>; errors?: string[] | null }
+/** Games in the Internet Archive links saved for one Salvia system. */
+export async function getSalviaIa(folder: string, refresh = false): Promise<SalviaIaList> {
+  return await (await request(query('/webui/salvia/ia', { folder, refresh: refresh ? '1' : '' }))).json() as SalviaIaList
+}
+export async function getSalviaIaLinks(): Promise<Record<string, string>> {
+  return (await (await request('/webui/salvia/ia/links')).json() as { links?: Record<string, string> }).links || {}
+}
+export async function saveSalviaIaLinks(folder: string, links: string): Promise<Record<string, string>> {
+  return (await jsonRequest<{ links?: Record<string, string> }>('/webui/salvia/ia/links', { folder, links })).links || {}
+}
 export type SalviaIndex = {
   root: string; known: boolean; scanned_at: number; age_seconds: number; stale: boolean
   queued: boolean; scanning: boolean; error?: string; rev: number

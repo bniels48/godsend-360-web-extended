@@ -118,6 +118,8 @@ func (d *Deps) NewRouter() *stdhttp.ServeMux {
 	mux.HandleFunc("/webui/salvia/sources", d.wrap(d.handleWebUISalviaSources))
 	mux.HandleFunc("/webui/salvia/root", d.wrap(d.handleWebUISalviaRoot))
 	mux.HandleFunc("/webui/salvia/index", d.wrap(d.handleWebUISalviaIndex))
+	mux.HandleFunc("/webui/salvia/ia", d.wrap(d.handleWebUISalviaIA))
+	mux.HandleFunc("/webui/salvia/ia/links", d.wrap(d.handleWebUISalviaIALinks))
 	mux.HandleFunc("/webui/xbox/game/deleted", d.wrap(d.handleWebUIXboxGameDeleted))
 	mux.HandleFunc("/webui/retained", d.wrap(d.handleWebUIRetained))
 	mux.HandleFunc("/webui/retry-upload", d.wrap(d.handleWebUIRetryUpload))
