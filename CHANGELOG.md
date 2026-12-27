@@ -7,6 +7,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.20.3] - 2026-12-26
+
+### Fixed
+- Salvia downloads and browser uploads no longer fail with "file cannot be
+  created" when a game's name has a comma or another character the Xbox drive
+  refuses, or is longer than 42 characters. Those characters are dropped and
+  long names lose region and language tags first, then the end of the title;
+  disc and track tags stay. When a disc game's files are renamed, its `.cue`,
+  `.m3u` or `.gdi` is updated to match. Browser uploads that include one of
+  those sheets keep their names. The Minerva list still marks renamed games as
+  on the Xbox.
+
+---
+
 ## [2.20.2] - 2026-12-25
 
 ### Changed

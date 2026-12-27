@@ -55,7 +55,7 @@ and the server handles the rest.
 ## Salvia
 
 - **Salvia Management** page for the Salvia libretro frontend on the console, with three tabs.
-- **Games**: the games in Salvia's roms folder by system; add, rename and delete them, and get games for each system from its Minerva Archive No-Intro or Redump set straight into the right folder.
+- **Games**: the games in Salvia's roms folder by system; add, rename and delete them, and get games for each system from its Minerva Archive No-Intro or Redump set straight into the right folder. Names the Xbox drive refuses (commas, over 42 characters) are shortened to fit.
 - **Saves**: saves and save states per core, to download, restore or delete.
 - **Cheats**: `.cht` files per core, to add or delete.
 

@@ -59,7 +59,7 @@ func (s *Service) ProcessMinervaSalvia(gameName string, entry models.MinervaEntr
 
 	var uploads []transfer.Upload
 	if !src.Disc && strings.EqualFold(filepath.Ext(archivePath), ".zip") {
-		uploads = []transfer.Upload{{Local: archivePath, Remote: dest + "/" + filepath.Base(archivePath)}}
+		uploads = []transfer.Upload{{Local: archivePath, Remote: dest + "/" + salviaFileName(filepath.Base(archivePath))}}
 	} else {
 		s.App.LogStatus(gameName, "Processing", "Extracting...")
 		extDir := filepath.Join(s.App.ToolsDir, "Temp", safeName+"_salvia")
@@ -76,14 +76,15 @@ func (s *Service) ProcessMinervaSalvia(gameName string, entry models.MinervaEntr
 		}
 		target := dest
 		if src.Disc {
-			target = dest + "/" + safeName
+			target = dest + "/" + salviaFileName(safeName)
+		}
+		names, err := salviaRemoteNames(extDir, files)
+		if err != nil {
+			s.App.LogStatus(gameName, "Error", fmt.Sprintf("Prepare files: %v", err))
+			return
 		}
 		for _, f := range files {
-			rel, err := filepath.Rel(extDir, f)
-			if err != nil {
-				continue
-			}
-			uploads = append(uploads, transfer.Upload{Local: f, Remote: target + "/" + filepath.ToSlash(rel)})
+			uploads = append(uploads, transfer.Upload{Local: f, Remote: target + "/" + names[f]})
 		}
 	}
 

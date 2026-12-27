@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { browse, deleteFtp, downloadBrowserFile, enqueueGame, ftpBatch, getDrives, getFtpJobs, getSalviaSources, listFtp, mkdirFtp, renameFtp, setSalviaRoot, uploadBrowserFiles, type FtpEntry, type FtpJob, type SalviaSource } from './api'
 import { useI18n } from './i18n'
+import { salviaFileName } from './salviaName'
 
 // Salvia is a libretro frontend for the Xbox 360. It reads games from one
 // folder per system under its "roms" folder. Folder names and extensions are
@@ -209,7 +210,9 @@ export function SalviaManagement({ xboxIp }: { xboxIp: string }) {
     if (!system) return
     const all = Array.from(input.files || [])
     input.value = ''
-    const files = all.filter(file => accepts(system, file.name))
+    const accepted = all.filter(file => accepts(system, file.name))
+    // A cue, m3u or gdi lists other files by name, so a set with one keeps its names.
+    const files = accepted.some(file => /\.(cue|m3u|gdi)$/i.test(file.name)) ? accepted : accepted.map(file => { const name = salviaFileName(file.name); return name === file.name ? file : new File([file], name, { type: file.type }) })
     const skipped = all.length - files.length
     if (!files.length) { if (all.length) setError(t('salviaWrongType', { system: system.name, extensions: system.extensions.split(' ').join(', ') })); return }
     const existing = new Set(entries.map(entry => entry.name.toLowerCase()))
@@ -349,7 +352,7 @@ function SalviaMinerva({ xboxIp, folder, drive, owned }: { xboxIp: string; folde
     {loading ? <div className="empty-table">{t('salviaMinervaLoading')}</div> : <>
       {games.length > 0 && <div className="tool-actions"><label className="compact-field grow"><span>{t('salviaMinervaSearch', { count: games.length })}</span><input type="search" value={search} onChange={event => { setSearch(event.target.value); setLimit(minervaShown) }} /></label></div>}
       {!matches.length ? <div className="empty-table">{games.length ? t('salviaNoMatch') : t('salviaMinervaEmpty')}</div> : <div className="salvia-minerva-list">
-        {matches.slice(0, limit).map(game => { const owns = have.has(game.toLowerCase()); const sent = queued.includes(game); return <div className="salvia-minerva-row" key={game}><span className="salvia-name">{game}</span><button className="button secondary" disabled={owns || sent} onClick={() => void get(game)}>{owns ? t('salviaOnXbox') : sent ? t('salviaQueued') : t('salviaGet')}</button></div> })}
+        {matches.slice(0, limit).map(game => { const owns = [game, salviaFileName(game), salviaFileName(`${game}.zip`).slice(0, -4)].some(name => have.has(name.toLowerCase())); const sent = queued.includes(game); return <div className="salvia-minerva-row" key={game}><span className="salvia-name">{game}</span><button className="button secondary" disabled={owns || sent} onClick={() => void get(game)}>{owns ? t('salviaOnXbox') : sent ? t('salviaQueued') : t('salviaGet')}</button></div> })}
       </div>}
       {matches.length > limit && <div className="empty-table"><button className="button secondary" onClick={() => setLimit(value => value + minervaShown)}>{t('salviaMore', { count: matches.length - limit })}</button></div>}
     </>}
