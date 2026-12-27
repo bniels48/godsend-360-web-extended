@@ -40,6 +40,11 @@ func (pw *ProgressWriter) Write(p []byte) (int, error) {
 		} else {
 			etaStr = "done"
 		}
+		if pw.Total <= 0 { // the server gave no length
+			pw.App.LogStatus(pw.GameName, "Processing", fmt.Sprintf("Downloading: %.0f MB @ %.1f MB/s | %s", writtenMB, speedMBs, elapsedStr))
+			pw.LastLog = now
+			return n, nil
+		}
 		pw.App.LogStatus(pw.GameName, "Processing",
 			fmt.Sprintf("Downloading: %.0f%% (%.0f/%.0f MB) @ %.1f MB/s | %s | %s",
 				percent, writtenMB, totalMB, speedMBs, elapsedStr, etaStr))

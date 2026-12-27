@@ -92,19 +92,53 @@ func (s *Service) ProcessIASalvia(gameName string, entry cache.SalviaIAEntry, fo
 	}
 	defer os.RemoveAll(dir)
 	files := append([]string{entry.Path}, entry.Extras...)
-	for i, file := range files {
-		message := "Downloading from Internet Archive..."
-		if len(files) > 1 {
-			message = fmt.Sprintf("Downloading from Internet Archive (%d of %d)...", i+1, len(files))
+	if strings.EqualFold(path.Ext(entry.Archive), ".7z") {
+		s.App.LogStatus(gameName, "Processing", "Reading the 7z on archive.org...")
+		dests := map[string]string{}
+		for _, file := range files {
+			dests[file] = filepath.Join(dir, path.Base(file))
 		}
-		s.App.LogStatus(gameName, "Processing", message)
-		// The sheet names its tracks, so they keep their own names here.
-		dest := filepath.Join(dir, path.Base(file))
-		if err := s.downloadIAOrDebrid(entry.DownloadURL(file), dest, gameName, entry.Restricted); err != nil {
+		if err := s.Download.DownloadFrom7z(entry.ArchiveURL(), dests, gameName, app.IADownloadBase); err != nil {
 			s.App.LogStatus(gameName, "Error", fmt.Sprintf("Download: %v", err))
 			return
 		}
-		s.keepOriginal(gameName, dest, path.Base(file))
+	} else {
+		for i, file := range files {
+			message := "Downloading from Internet Archive..."
+			if len(files) > 1 {
+				message = fmt.Sprintf("Downloading from Internet Archive (%d of %d)...", i+1, len(files))
+			}
+			s.App.LogStatus(gameName, "Processing", message)
+			// The sheet names its tracks, so they keep their own names here.
+			dest := filepath.Join(dir, path.Base(file))
+			var err error
+			if entry.Archive != "" {
+				// archive.org unpacks this file while sending it, which a debrid
+				// service cannot cache.
+				err = s.Download.DownloadWithProgress(entry.DownloadURL(file), dest, gameName, app.IADownloadBase)
+			} else {
+				err = s.downloadIAOrDebrid(entry.DownloadURL(file), dest, gameName, entry.Restricted)
+			}
+			if err != nil {
+				s.App.LogStatus(gameName, "Error", fmt.Sprintf("Download: %v", err))
+				return
+			}
+		}
+	}
+	var got int64
+	for _, file := range files {
+		if st, err := os.Stat(filepath.Join(dir, path.Base(file))); err == nil {
+			got += st.Size()
+		}
+	}
+	// Files from inside an archive come without a length, so a short one would
+	// otherwise pass as complete.
+	if entry.Archive != "" && entry.Size > 0 && got != entry.Size {
+		s.App.LogStatus(gameName, "Error", fmt.Sprintf("Download: archive.org sent %d of %d bytes; try again", got, entry.Size))
+		return
+	}
+	for _, file := range files {
+		s.keepOriginal(gameName, filepath.Join(dir, path.Base(file)), path.Base(file))
 	}
 	if len(files) > 1 {
 		s.sendToSalvia(gameName, safeName, folder, xboxConn.IP, "", dir)

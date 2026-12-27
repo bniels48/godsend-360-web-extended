@@ -19,10 +19,14 @@ import (
 	"godsend/app"
 )
 
-// SalviaIALink is one place on archive.org: an item, or a folder or file in it.
+// SalviaIALink is one place on archive.org: an item, or a folder or file in
+// it. A link that goes into an archive ("set.zip/" or "set.zip/folder/") has
+// the archive in Path and the rest in Inner.
 type SalviaIALink struct {
-	Item string
-	Path string // "" for the whole item
+	Item  string
+	Path  string // "" for the whole item
+	Open  bool   // the link goes into the archive at Path
+	Inner string // "" for everything in the archive
 }
 
 var iaItemRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -70,12 +74,16 @@ func parseSalviaIALink(raw string) (SalviaIALink, error) {
 	if parts[0] != "metadata" {
 		link.Path = strings.Join(parts[2:], "/")
 	}
-	for i, p := range parts[2:] {
+	for _, p := range parts[2:] {
 		if p == ".." || p == "." {
 			return bad("not a valid path")
 		}
-		if archiveExts[strings.ToLower(path.Ext(p))] && (i < len(parts)-3 || strings.HasSuffix(u.Path, "/")) {
-			return bad("links to files inside an archive are not supported")
+	}
+	for i, p := range parts[2:] {
+		last := i == len(parts)-3
+		if parts[0] != "metadata" && archiveExts[strings.ToLower(path.Ext(p))] && (!last || strings.HasSuffix(u.Path, "/")) {
+			link.Path, link.Open, link.Inner = strings.Join(parts[2:3+i], "/"), true, strings.Join(parts[3+i:], "/")
+			break
 		}
 	}
 	return link, nil
@@ -86,6 +94,7 @@ func parseSalviaIALink(raw string) (SalviaIALink, error) {
 type SalviaIAEntry struct {
 	Name       string   `json:"name"`
 	Item       string   `json:"item"`
+	Archive    string   `json:"archive,omitempty"` // Path and Extras are inside this archive
 	Path       string   `json:"path"`
 	Extras     []string `json:"extras,omitempty"`
 	Size       int64    `json:"size"`
@@ -94,12 +103,27 @@ type SalviaIAEntry struct {
 
 // DownloadURL is the archive.org address of a file in the entry's item.
 func (e SalviaIAEntry) DownloadURL(file string) string {
+	if e.Archive != "" {
+		// archive.org unpacks single files; their path is one escaped segment.
+		return iaFileURL(e.Item, e.Archive) + "/" + iaEscape(file)
+	}
+	return iaFileURL(e.Item, file)
+}
+
+// ArchiveURL is the address of the archive the entry is in.
+func (e SalviaIAEntry) ArchiveURL() string { return iaFileURL(e.Item, e.Archive) }
+
+func iaFileURL(item, file string) string {
 	parts := strings.Split(file, "/")
 	for i := range parts {
-		parts[i] = url.PathEscape(parts[i])
+		parts[i] = iaEscape(parts[i])
 	}
-	return app.IADownloadBase + e.Item + "/" + strings.Join(parts, "/")
+	return app.IADownloadBase + item + "/" + strings.Join(parts, "/")
 }
+
+// iaEscape also escapes "&" and "+", which archive.org would otherwise read as
+// part of the query it redirects archive contents to.
+func iaEscape(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
 
 type SalviaIAList struct {
 	Links   string          `json:"links"`
@@ -107,7 +131,12 @@ type SalviaIAList struct {
 	Entries []SalviaIAEntry `json:"entries"`
 	Errors  []string        `json:"errors,omitempty"` // links that gave nothing
 	BuiltAt int64           `json:"built_at"`
+	Format  int             `json:"format"`
 }
+
+// salviaIAFormat goes up when lists hold more than before, so saved ones are
+// read again. 2: games inside archives.
+const salviaIAFormat = 2
 
 // salviaIAMaxAge is how old a list may be before opening it reads it again.
 const salviaIAMaxAge = 7 * 24 * time.Hour
@@ -215,7 +244,7 @@ func (s *IAService) SalviaList(f app.SalviaFolder, refresh bool) SalviaIAList {
 		}
 	}
 	usable := list != nil && list.Links == links
-	if refresh || !usable || time.Since(time.Unix(list.BuiltAt, 0)) > salviaIAMaxAge {
+	if refresh || !usable || list.Format != salviaIAFormat || time.Since(time.Unix(list.BuiltAt, 0)) > salviaIAMaxAge {
 		s.buildSalviaLocked(f)
 	}
 	if !usable {
@@ -254,7 +283,7 @@ func (s *IAService) buildSalvia(f app.SalviaFolder) {
 		old := s.salvia.lists[f.Folder]
 		s.salvia.mu.Unlock()
 
-		list := &SalviaIAList{Links: text, BuiltAt: time.Now().Unix()}
+		list := &SalviaIAList{Links: text, BuiltAt: time.Now().Unix(), Format: salviaIAFormat}
 		links, _ := ParseSalviaIALinks(text)
 		failed := false
 		for _, link := range links {
@@ -329,12 +358,21 @@ func (s *IAService) fetchSalviaLink(f app.SalviaFolder, link SalviaIALink) ([]Sa
 	if len(meta.Files) == 0 {
 		return nil, fmt.Errorf("%s: archive.org has no item with this name", link.Item)
 	}
-	entries := salviaIAEntries(f, link, meta.Files, isAccessRestricted(meta.Metadata.AccessRestricted))
-	if len(entries) == 0 {
-		where := link.Item
-		if link.Path != "" {
-			where += "/" + link.Path
+	restricted := isAccessRestricted(meta.Metadata.AccessRestricted)
+	if link.Open && !hasFile(meta.Files, link.Path) {
+		// A folder that is only named like an archive.
+		link.Path, link.Open, link.Inner = strings.Trim(link.Path+"/"+link.Inner, "/"), false, ""
+	}
+	var entries []SalviaIAEntry
+	if link.Open {
+		if entries, err = s.salviaArchiveEntries(f, link.Item, link.Path, link.Inner, restricted); err != nil {
+			return nil, fmt.Errorf("%s/%s: %v", link.Item, link.Path, err)
 		}
+	} else {
+		entries = s.openSalviaArchives(f, salviaIAEntries(f, link, meta.Files, restricted))
+	}
+	if len(entries) == 0 {
+		where := strings.TrimRight(link.Item+"/"+link.Path+"/"+link.Inner, "/")
 		return nil, fmt.Errorf("%s: no files %s can play", where, f.Name)
 	}
 	return entries, nil

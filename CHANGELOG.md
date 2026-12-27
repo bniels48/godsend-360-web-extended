@@ -7,6 +7,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.22.0] - 2026-12-27
+
+### Added
+- Salvia's Internet Archive links look inside zip, 7z and rar files. An
+  archive with several games is listed game by game, and only the picked game
+  is downloaded. The disks of one game, disc images with their tracks, arcade
+  sets and DOS or ScummVM folders stay whole. Links into an archive work too,
+  such as `.../set.zip/` or `.../set.zip/USA/`. Items with more than 20
+  archives count as one game per archive unless a link names the archive.
+- A 7z is read straight from archive.org in pieces, because archive.org's own
+  viewer cuts off names in a 7z and sends nothing for most files. A game late
+  in a big 7z can need a good part of the archive.
+
+### Fixed
+- Downloads without a stated length no longer show negative percentages.
+
+---
+
 ## [2.21.0] - 2026-12-26
 
 ### Added
