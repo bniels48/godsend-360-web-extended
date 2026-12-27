@@ -111,10 +111,17 @@ func (s *Service) ProcessLocalISO(gameName, isoPath string) {
 	gameDir := filepath.Join(s.App.ToolsDir, "Ready", safeName)
 	os.MkdirAll(gameDir, 0755)
 
+	release, ok := s.startDiskWork(gameName)
+	if !ok {
+		return
+	}
+	defer release()
 	s.App.LogStatus(gameName, "Processing", "Converting ISO to GOD...")
-	godDir := filepath.Join(s.App.ToolsDir, "Temp", safeName+"_GOD")
+	godDir := filepath.Join(s.workRoot(), safeName+"_GOD")
 	os.MkdirAll(godDir, 0755)
-	if err := utils.RunIso2GodNative(isoPath, godDir, Iso2GodResolveDisplayTitle); err != nil {
+	err := utils.RunIso2GodNative(isoPath, godDir, Iso2GodResolveDisplayTitle)
+	release()
+	if err != nil {
 		s.App.LogStatus(gameName, "Error", fmt.Sprintf("GOD convert: %v", err))
 		os.RemoveAll(godDir)
 		return
@@ -168,10 +175,16 @@ func (s *Service) ProcessGame(gameName, platform string) {
 
 	archivePath := filepath.Join(s.App.ToolsDir, "Temp", safeName+filepath.Ext(entry.FileName))
 	s.App.LogStatus(gameName, "Processing", "Downloading from Internet Archive...")
-	if err := s.downloadIAOrDebrid(downloadURL, archivePath, gameName, entry.AccessRestricted); err != nil {
-		s.App.Logf("ERROR [%s]: IA download failed: %v", gameName, err)
-		s.App.LogStatus(gameName, "Error", fmt.Sprintf("Download: %v", err))
-		return
+	if downloaded(archivePath) {
+		s.App.Logf("[%s] Using the download an earlier run finished", gameName)
+	} else {
+		os.Remove(doneMark(archivePath))
+		if err := s.downloadIAOrDebrid(downloadURL, archivePath, gameName, entry.AccessRestricted); err != nil {
+			s.App.Logf("ERROR [%s]: IA download failed: %v", gameName, err)
+			s.App.LogStatus(gameName, "Error", fmt.Sprintf("Download: %v", err))
+			return
+		}
+		markDownloaded(archivePath)
 	}
 	s.keepOriginal(gameName, archivePath, entry.FileName)
 
@@ -182,12 +195,12 @@ func (s *Service) ProcessGame(gameName, platform string) {
 		os.RemoveAll(extDir)
 		s.App.LogStatus(gameName, "Processing", "Extracting archive for XEX...")
 		if err := utils.ExtractArchive(archivePath, extDir); err != nil {
-			os.Remove(archivePath)
+			removeArchive(archivePath)
 			s.App.Logf("ERROR [%s]: XEX extract failed: %v", gameName, err)
 			s.App.LogStatus(gameName, "Error", fmt.Sprintf("Extract: %v", err))
 			return
 		}
-		os.Remove(archivePath)
+		removeArchive(archivePath)
 		defer os.RemoveAll(extDir)
 
 		xexFolder := helpers.FindXEXFolder(extDir)
@@ -229,32 +242,41 @@ func (s *Service) ProcessGame(gameName, platform string) {
 		return
 	}
 
+	release, ok := s.startDiskWork(gameName)
+	if !ok {
+		return
+	}
+	defer release()
+	root := s.workRoot()
 	s.App.LogStatus(gameName, "Processing", "Extracting ISO...")
-	isoPath, err := utils.ExtractISO(archivePath, safeName, filepath.Join(s.App.ToolsDir, "Temp"))
-	os.Remove(archivePath)
+	isoPath, err := utils.ExtractISO(archivePath, safeName, root)
+	removeArchive(archivePath)
 	if err != nil {
+		release()
 		s.App.Logf("ERROR [%s]: Extract failed: %v", gameName, err)
 		s.App.LogStatus(gameName, "Error", fmt.Sprintf("Extract: %v", err))
 		return
 	}
 
 	if installType == "content" {
+		release()
 		s.processContentInstallFromISO(gameName, safeName, isoPath, xboxConn)
-		os.Remove(isoPath)
+		removeISO(isoPath)
 		return
 	}
 
 	s.App.LogStatus(gameName, "Processing", "Converting to GOD...")
-	godDir := filepath.Join(s.App.ToolsDir, "Temp", safeName+"_GOD")
+	godDir := filepath.Join(root, safeName+"_GOD")
 	os.MkdirAll(godDir, 0755)
-	if err := utils.RunIso2GodNative(isoPath, godDir, Iso2GodResolveDisplayTitle); err != nil {
+	err = utils.RunIso2GodNative(isoPath, godDir, Iso2GodResolveDisplayTitle)
+	removeISO(isoPath)
+	release()
+	if err != nil {
 		s.App.Logf("ERROR [%s]: iso2god failed: %v", gameName, err)
 		s.App.LogStatus(gameName, "Error", fmt.Sprintf("GOD convert: %v", err))
-		os.Remove(isoPath)
 		os.RemoveAll(godDir)
 		return
 	}
-	os.Remove(isoPath)
 
 	titleID, mediaID, err := helpers.DetectGodStructure(godDir)
 	if err != nil {

@@ -20,6 +20,7 @@ type App struct {
 	ToolsDir         string
 	GodsendExeDir    string // directory containing the godsend binary
 	TorrentTempDir   string // aria2c Minerva download staging (default ToolsDir/Temp/torrent-dl)
+	WorkDir          string // fast disk to unpack and convert on (GODSEND_WORK_DIR), or ""
 	TransferDir      string // local ISO folder
 	DownloadsDir     string // copies of original downloads, next to TransferDir (GODSEND_DOWNLOADS)
 	SaveBackupDir    string // save-game backup folder

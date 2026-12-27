@@ -71,10 +71,11 @@ func main() {
 		FTP:      ftpSvc,
 		Torrent:  torrentSvc,
 	}
+	pipelineSvc.CleanWorkDir()
 
 	// ── Banner ──────────────────────────────────────────────────────
 	fmt.Println("╔══════════════════════════════════════════╗")
-	fmt.Println("║    GODSend Backend Server v2.20.3        ║")
+	fmt.Println("║    GODSend Backend Server v2.20.4        ║")
 	fmt.Println("║  ISO + XEX + XBLA + DLC + ROMs (EdgeEmu) ║")
 	fmt.Println("╚══════════════════════════════════════════╝")
 	fmt.Printf("[INFO] Copy Buffer: %d MB | Serve Buffer: %d KB | FTP Buffer: %d MB\n",

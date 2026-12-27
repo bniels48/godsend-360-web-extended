@@ -89,6 +89,17 @@ func (a *App) SetupPaths() error {
 	if err := os.MkdirAll(a.TorrentTempDir, 0755); err != nil {
 		return fmt.Errorf("torrent temp dir: %w", err)
 	}
+	if v := strings.TrimSpace(os.Getenv("GODSEND_WORK_DIR")); v != "" {
+		abs, err := filepath.Abs(v)
+		if err != nil {
+			return fmt.Errorf("GODSEND_WORK_DIR: %w", err)
+		}
+		if err := os.MkdirAll(abs, 0755); err != nil {
+			return fmt.Errorf("GODSEND_WORK_DIR: %w", err)
+		}
+		a.WorkDir = abs
+		a.Logf("[INFO] Unpack and convert folder (GODSEND_WORK_DIR): %s", a.WorkDir)
+	}
 	// ROM install path (drive-relative, no drive letter, no trailing slash)
 	a.ROMRootPath = "Emulators\\RetroArch\\roms"
 	if v := strings.TrimSpace(os.Getenv("GODSEND_ROM_PATH")); v != "" {

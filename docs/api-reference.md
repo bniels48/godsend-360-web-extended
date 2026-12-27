@@ -86,6 +86,7 @@ The backend creates these under its working directory (or `GODSEND_HOME` if set)
 |----------|---------|-------------|
 | `GODSEND_HOME` | binary directory | Root path for Transfer/Ready/Temp/cache |
 | `GODSEND_TORRENT_TEMP` | `$GODSEND_HOME/Temp/torrent-dl` | aria2c Minerva torrent download staging (`.torrent` scratch + `gd-dl-*` folders) |
+| `GODSEND_WORK_DIR` | (unset: `$GODSEND_HOME/Temp`) | Folder to unpack and convert games in, one at a time. Put it on a fast local disk; used while it has 18 GB free |
 | `GODSEND_TRANSFER` | `$GODSEND_HOME/Transfer` | Override Transfer folder path independently |
 | `GODSEND_IA_COOKIE` | - | `logged-in-user=…; logged-in-sig=…` session cookie for IA auth |
 | `GODSEND_IA_AUTHORIZATION` | - | Bearer token as an alternative to cookie auth |

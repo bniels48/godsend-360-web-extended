@@ -133,36 +133,45 @@ func (s *Service) processDownloadedArchive(gameName, safeName, archivePath, inst
 		return "", ""
 	}
 
+	release, ok := s.startDiskWork(gameName)
+	if !ok {
+		return "", ""
+	}
+	defer release()
+	root := s.workRoot()
 	var isoPath string
 	if strings.EqualFold(filepath.Ext(archivePath), ".iso") {
 		isoPath = archivePath
 	} else {
 		s.App.LogStatus(gameName, "Processing", "Extracting ISO...")
 		var err error
-		isoPath, err = extractISOAny(archivePath, safeName, filepath.Join(s.App.ToolsDir, "Temp"), passwords)
-		os.Remove(archivePath)
+		isoPath, err = extractISOAny(archivePath, safeName, root, passwords)
+		removeArchive(archivePath)
 		if err != nil {
+			release()
 			s.App.LogStatus(gameName, "Error", fmt.Sprintf("Extract: %v", err))
 			return "", ""
 		}
 	}
 
 	if installType == "content" {
+		release()
 		tid := s.processContentInstallFromISO(gameName, safeName, isoPath, xboxConn)
-		os.Remove(isoPath)
+		removeISO(isoPath)
 		return tid, ""
 	}
 
 	s.App.LogStatus(gameName, "Processing", "Converting to GOD...")
-	godDir := filepath.Join(s.App.ToolsDir, "Temp", safeName+"_MGOD")
+	godDir := filepath.Join(root, safeName+"_MGOD")
 	os.MkdirAll(godDir, 0755)
-	if err := utils.RunIso2GodNative(isoPath, godDir, Iso2GodResolveDisplayTitle); err != nil {
+	err := utils.RunIso2GodNative(isoPath, godDir, Iso2GodResolveDisplayTitle)
+	removeISO(isoPath)
+	release()
+	if err != nil {
 		s.App.LogStatus(gameName, "Error", fmt.Sprintf("GOD convert: %v", err))
-		os.Remove(isoPath)
 		os.RemoveAll(godDir)
 		return "", ""
 	}
-	os.Remove(isoPath)
 
 	titleID, mediaID, err := helpers.DetectGodStructure(godDir)
 	if err != nil {

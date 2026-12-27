@@ -36,6 +36,7 @@ The backend reads all its settings from environment variables - no config file n
 |----------|----------|-------------|
 | `GODSEND_HOME` | Recommended | Root directory for `Transfer/`, `Ready/`, `Temp/`, `cache/`. Defaults to the binary's directory. |
 | `GODSEND_TORRENT_TEMP` | No | aria2c Minerva torrent staging (default `$GODSEND_HOME/Temp/torrent-dl`). |
+| `GODSEND_WORK_DIR` | No | Fast local folder to unpack and convert games in (default `$GODSEND_HOME/Temp`). Set it when `GODSEND_HOME` is a hard drive or network share. |
 | `GODSEND_TRANSFER` | No | Override the Transfer folder independently (defaults to `$GODSEND_HOME/Transfer`). |
 | `GODSEND_PORT` | No | HTTP listen port (default `8080`). |
 | `GODSEND_MCP_ENABLED` | No | MCP endpoint at `/mcp` for AI assistants on the same machine (loopback only; requests through a reverse proxy or tunnel are refused). On by default; `0`/`false`/`off`/`no` disables it. |

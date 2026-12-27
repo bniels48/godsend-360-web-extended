@@ -18,6 +18,7 @@ import (
 	"godsend/infrastructure/transfer"
 	"godsend/models"
 	"godsend/services/local"
+	"godsend/services/pipeline"
 	"godsend/utils"
 )
 
@@ -416,8 +417,13 @@ func (d *Deps) removeJobFiles(game string) {
 			continue
 		}
 		switch strings.ToLower(rest) {
-		case ".zip", ".7z", ".rar", ".iso", ".zip.aria2", "_torrent", "_ext", "_content", "_dlxb", "_rom.zip", "_rom_ext":
+		case ".zip", ".7z", ".rar", ".iso", ".zip.done", ".7z.done", ".rar.done", ".iso.done", ".zip.aria2", "_torrent", "_ext", "_content", "_dlxb", "_rom.zip", "_rom_ext":
 			os.RemoveAll(filepath.Join(temp, e.Name()))
+		}
+	}
+	if d.App.WorkDir != "" {
+		for _, suffix := range pipeline.WorkFolders {
+			os.RemoveAll(filepath.Join(d.App.WorkDir, safe+suffix))
 		}
 	}
 }

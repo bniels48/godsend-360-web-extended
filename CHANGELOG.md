@@ -7,6 +7,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.20.4] - 2026-12-26
+
+### Added
+- `GODSEND_WORK_DIR`: a folder on a fast local disk to unpack and convert games
+  in, for servers whose `GODSEND_HOME` is a hard drive or network share. A game
+  uses it when it has 18 GB free, else `GODSEND_HOME/Temp` as before.
+  Leftovers from a stopped server are removed at start, except what a pending
+  transfer needs. Sent games are only kept for resending when this folder is on
+  the same disk as `GODSEND_HOME`.
+- Queuing a game again after the server restarted uses the Internet Archive
+  download the earlier run finished, instead of downloading it again.
+
+### Changed
+- Games are unpacked and converted one at a time; the others show "Waiting to
+  unpack". Doing several at once on one hard drive made all of them crawl.
+  Downloads and transfers still overlap.
+
+---
+
 ## [2.20.3] - 2026-12-26
 
 ### Fixed
